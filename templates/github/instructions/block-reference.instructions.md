@@ -82,11 +82,18 @@ Format: `startLine–endLine  # level title  N references`. Pass the range to `#
 
 `outline: true` 取代了旧的 `headingsOnly`：后者只列标题，没有行范围也没有引用数，无法据此精读。仅在明确只要某一层标题时仍可用 `headingsOnly` + `headingLevel`。
 
+> **两个「层级」参数的语义相反，别混用**：
+> - `headingLevel`（配 `headingsOnly`）= **只要那一层**（精确匹配）；
+> - `outlineDepth`（配 `outline`）= **列到那一层**（上限匹配）。
+>
+> 例：笔记里有 `#`/`##`/`###` 各若干，`headingLevel: 2` 只返回 `##`，
+> 而 `outlineDepth: 2` 返回 `#` 和 `##`。
+
 ### blockNote 的模式选择（决定能不能读到内容）
 
 - **读长笔记优先用「目录 + 按行读」**（见上），不要用 `blockNote`。
 - 想知道「这篇笔记引用了些什么、各自多大」→ `mode: "summary"`。
-  每处引用只给目标首行 + 子块数 + 字符数，几十处引用也只占几千字符，**永远不会被截断**。
+  每处引用只给目标首行 + 子块数 + 字符数，几十处引用也只占几千字符，**通常远低于输出上限**（约 100 字符/处）。若某篇引用多到触顶，结果会明确说明只显示了前多少条。
   看完再决定深入读哪一个。
 - 确实需要全貌、且引用不多 → `mode: "expand"`（默认）。
 - 只想列出 UUID 与首行、不在乎规模 → `mode: "list"`。

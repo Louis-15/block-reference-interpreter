@@ -182,13 +182,13 @@ The outline looks like this (format: `startLine–endLine  # level title  N refe
 
 A parent section's count **includes its subsections**. Notes without headings fall back to a block-first-line listing, still with line ranges and counts.
 
-When a note has more than 40 headings, only levels 1–2 are listed and the result says so; pass `headingLevel: 3` to drill into one section.
+When a note has more than 40 headings, only the top levels are listed and the result says so; pass `outlineDepth: 3` to drill deeper.
 
 ### `#blockNote` modes
 
 | mode | Output | Use when |
 |---|---|---|
-| `summary` | Every reference with target first line, child-block count and character count | **You want to scan what a note refers to.** ~93 chars per reference, so it is never truncated by the budget |
+| `summary` | Every reference with target first line, child-block count and character count | **You want to scan what a note refers to.** ~93 chars per reference, so it stays far below the output limit; if a note has so many references that the limit is hit, the result says how many were shown |
 | `expand` (default) | Full in-place expansion | You genuinely need the whole note, and it has few references |
 | `list` | Reference list only (line, UUID, target first line) | You only need the UUIDs |
 | `both` | List plus expanded content | Both |
@@ -705,7 +705,7 @@ code --list-extensions --show-versions | Select-String block-reference
 
 父章节的引用数**包含子章节**。没有标题的笔记会自动退化为「块首行清单」，同样带行范围与引用数。
 
-标题超过 40 个时只列一二级，并在结果里说明；传 `headingLevel: 3` 可往下钻一层。
+标题超过 40 个时只列前几级，并在结果里说明；传 `outlineDepth: 3` 可往下钻一层。
 
 ### `#blockNote` 的四种模式
 

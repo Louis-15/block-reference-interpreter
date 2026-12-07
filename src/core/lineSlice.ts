@@ -29,16 +29,30 @@ export interface SliceLinesOptions {
 
 /** 按行读的结果。 */
 export interface SliceLinesResult {
-	/** 实际返回的起始行（0-based，含）。可能因对齐而小于请求值。 */
+	/** 实际返回的起始行（0-based，**原文件绝对行号**）。可能因对齐而小于请求值。 */
 	startLine: number;
-	/** 实际返回的结束行（0-based，含）。可能因对齐而大于请求值。 */
+	/** 实际返回的结束行（0-based，**原文件绝对行号**）。可能因对齐而大于请求值。 */
 	endLine: number;
 	/** 是否因对齐而扩展过范围。 */
 	expanded: boolean;
-	/** 原始的行数组（已对齐）。 */
+	/** 原始的行数组（已对齐）。切片下标从 0 开始。 */
 	lines: string[];
-	/** 范围内命中的块引用。 */
+	/**
+	 * 范围内命中的块引用，**行号已换算到切片相对坐标**（0 = `lines[0]`）。
+	 *
+	 * 为什么必须换算：`buildExpandedNoteWithBudget` 是按「切片内下标」遍历的
+	 * （`for lineNumber = 0 .. lines.length`），它拿 `hit.line` 直接当数组下标用。
+	 * 若这里返回原文件绝对行号，只有 `startLine === 0` 时才会碰巧对上，
+	 * 其余情况范围内的引用会**一处也展不开**，而且不报错。
+	 */
 	references: ParsedFile['references'];
+	/**
+	 * 范围内命中的块引用，**行号保持原文件绝对坐标**。
+	 *
+	 * 供调用方展示「这处引用在原文件第几行」。要喂给 expandNote 的请用
+	 * `references`，不要用这个。
+	 */
+	absoluteReferences: ParsedFile['references'];
 	/** 范围内涉及的块下标（在 parsed.blocks 中的下标）。 */
 	blockIndexes: number[];
 }
@@ -140,7 +154,15 @@ export function sliceLines(
 	let to = Math.min(total - 1, Math.max(startLine, endLine));
 
 	if (from > to || total === 0) {
-		return { startLine: 0, endLine: -1, expanded: false, lines: [], references: [], blockIndexes: [] };
+		return {
+			startLine: 0,
+			endLine: -1,
+			expanded: false,
+			lines: [],
+			references: [],
+			absoluteReferences: [],
+			blockIndexes: [],
+		};
 	}
 
 	const expand = options.expandToBlockBoundary ?? true;
@@ -166,7 +188,21 @@ export function sliceLines(
 		}
 	}
 
-	const references = parsed.references.filter((hit) => hit.line >= from && hit.line <= to);
+	const absoluteReferences = parsed.references.filter((hit) => hit.line >= from && hit.line <= to);
+
+	/**
+	 * 换算成切片相对坐标。
+	 *
+	 * 这一步不能省：`buildExpandedNoteWithBudget` 把 `hit.line` 当成
+	 * `lines` 数组的下标用（`for lineNumber = 0 .. lines.length`）。
+	 * 若直接透传绝对行号，只有从第 0 行开始切时才碰巧正确；
+	 * 其余情况范围内的引用会一处也展不开，且**不会报任何错**——
+	 * 头部还会写「N 处引用，展开 0 处」，看起来像预算不足。
+	 */
+	const references = absoluteReferences.map((hit) => ({
+		...hit,
+		line: hit.line - from,
+	}));
 
 	return {
 		startLine: from,
@@ -174,6 +210,7 @@ export function sliceLines(
 		expanded: from !== requestedFrom || to !== requestedTo,
 		lines: parsed.lines.slice(from, to + 1),
 		references,
+		absoluteReferences,
 		blockIndexes,
 	};
 }

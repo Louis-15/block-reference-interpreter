@@ -39,6 +39,16 @@ export interface FindBlocksInput {
 	 * 里面有几处块引用」，AI 因此能判断该不该深入，并直接拿到行范围。
 	 */
 	outline?: boolean;
+	/**
+	 * 配合 `outline: true`：**列到**第 N 级（1 = 只列 `#`，2 = 列 `#` 与 `##` …）。
+	 *
+	 * 刻意与 `headingLevel` 分开，因为两者语义相反：
+	 * - `headingLevel` 是**精确匹配**（配合 `headingsOnly`，只要那一层）；
+	 * - `outlineDepth` 是**上限匹配**（列到那一层为止）。
+	 * 共用一个参数会让「先看标题清单、再换 outline 想看深一层」拿到不同集合，
+	 * 而且没有任何提示。
+	 */
+	outlineDepth?: number;
 }
 
 export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput> {
@@ -224,9 +234,10 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 		const parsed = parseMarkdown(absolutePath, content);
 		const outlineOptions = {
 			limit: input.limit ?? 200,
+			// 目录模式用 outlineDepth（上限匹配），不要用 headingLevel（精确匹配）。
 			maxLevel:
-				typeof input.headingLevel === 'number' && input.headingLevel >= 1
-					? Math.min(Math.trunc(input.headingLevel), 6)
+				typeof input.outlineDepth === 'number' && input.outlineDepth >= 1
+					? Math.min(Math.trunc(input.outlineDepth), 6)
 					: undefined,
 		};
 		const entries = buildNoteOutline(parsed, outlineOptions);
@@ -254,7 +265,7 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 			// 不说明的话，模型会以为这篇笔记只有一二级标题。
 			lines.push(
 				t(
-					'This note has many headings, so only levels 1–2 are listed. To see deeper levels inside one section, call again with `headingLevel: 3` (or 4) and a narrower `filePath`-based search.',
+					'This note has many headings, so only the top levels are listed. To see deeper levels, call again with `outlineDepth: 3` (or 4).',
 				),
 			);
 		}

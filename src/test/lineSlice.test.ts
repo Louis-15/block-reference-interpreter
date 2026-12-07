@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { parseMarkdown } from '../core/blockParser';
+import { buildExpandedNoteWithBudget } from '../core/expandNote';
 import { sliceLines } from '../core/lineSlice';
 
 const UUID_A = '11111111-1111-1111-1111-111111111111';
@@ -46,6 +47,78 @@ describe('sliceLines 基本行为', () => {
 
 		expect(slice.references).toHaveLength(0);
 		expect(slice.lines.join('\n')).toContain('第二节内容');
+	});
+});
+
+describe('sliceLines 与 expandNote 的坐标系', () => {
+	/**
+	 * 这组用例覆盖 0.5.6 的一个静默缺陷：
+	 * `sliceLines` 曾返回【原文件绝对行号】，而 `buildExpandedNoteWithBudget`
+	 * 按【切片内 0-based 下标】遍历，导致起始行非 0 时范围内的引用
+	 * **一处也展不开**，且不报任何错。
+	 */
+	function expandSlice(lines: readonly string[], refs: Parameters<typeof buildExpandedNoteWithBudget>[0]['references']) {
+		return buildExpandedNoteWithBudget(
+			{ lines, references: refs },
+			{ includeHeader: false, resolve: () => '【展开内容】' },
+		);
+	}
+
+	it('起始行非 0 时，切片里的引用能真的被展开', () => {
+		// 引用在行 2，请求 1–4（起始行非 0）——这是当初漏测的场景。
+		const parsed = parseMarkdown('x.md', SAMPLE);
+		const slice = sliceLines(parsed, 1, 4);
+
+		const result = expandSlice(slice.lines, slice.references);
+
+		expect(result.expandedCount).toBe(1);
+		expect(result.text).toContain('【展开内容】');
+	});
+
+	it('references 的行号是切片相对坐标（0 = 切片第一行）', () => {
+		const parsed = parseMarkdown('x.md', SAMPLE);
+		const slice = sliceLines(parsed, 1, 4);
+
+		// 原文件第 2 行 → 切片内第 1 行。
+		expect(slice.references).toHaveLength(1);
+		expect(slice.references[0]?.line).toBe(1);
+	});
+
+	it('absoluteReferences 保留原文件行号，供调用方展示', () => {
+		const parsed = parseMarkdown('x.md', SAMPLE);
+		const slice = sliceLines(parsed, 1, 4);
+
+		expect(slice.absoluteReferences).toHaveLength(1);
+		expect(slice.absoluteReferences[0]?.line).toBe(2);
+	});
+
+	it('从第 0 行开始切时两个坐标系重合，行为不变', () => {
+		const parsed = parseMarkdown('x.md', SAMPLE);
+		const slice = sliceLines(parsed, 0, 2);
+
+		expect(slice.references[0]?.line).toBe(slice.absoluteReferences[0]?.line);
+		const result = expandSlice(slice.lines, slice.references);
+		expect(result.expandedCount).toBe(1);
+	});
+
+	it('多处引用全部落在切片相对坐标上', () => {
+		const multi = [
+			'- 第一行',
+			`- 引用 A (( ${UUID_A} ))`,
+			'- 中间行',
+			`- 引用 B (( 22222222-2222-2222-2222-222222222222 ))`,
+			'- 末行',
+		].join('\n');
+		const parsed = parseMarkdown('y.md', multi);
+		const slice = sliceLines(parsed, 1, 3);
+
+		expect(slice.references).toHaveLength(2);
+		// 绝对行号 1、3 → 相对行号 0、2。
+		expect(slice.references.map((r) => r.line)).toEqual([0, 2]);
+		expect(slice.absoluteReferences.map((r) => r.line)).toEqual([1, 3]);
+
+		const result = expandSlice(slice.lines, slice.references);
+		expect(result.expandedCount).toBe(2);
 	});
 });
 

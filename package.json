@@ -2,7 +2,7 @@
   "name": "block-reference-interpreter",
   "displayName": "%blockReferenceInterpreter.displayName%",
   "description": "%blockReferenceInterpreter.description%",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "publisher": "louis-15",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -213,6 +213,10 @@
             "outline": {
               "type": "boolean",
               "description": "%tineBlockRef_findBlocks.outline.description%"
+            },
+            "outlineDepth": {
+              "type": "number",
+              "description": "%tineBlockRef_findBlocks.outlineDepth.description%"
             }
           }
         }

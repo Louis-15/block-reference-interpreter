@@ -122,6 +122,9 @@ export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
 		 * 为什么不并进 `list`：`list` 是「有哪些引用」，只给 UUID 和首行；
 		 * `summary` 是「这些引用各自多大」，多了子块数与字符数，
 		 * 让 AI 能判断「哪一个值得深入」。两者用途不同，输出也不同。
+		 *
+		 * 注意：它**不是**完全不受输出上限约束。极端情况下（引用数百处）
+		 * 仍会被 `truncate` 截断，所以文案只说「通常不会」，并在截断时明确告知。
 		 */
 		if (mode === 'summary') {
 			const parts: string[] = [
@@ -146,7 +149,34 @@ export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
 			);
 			parts.push(t('## Block reference summary\n\n{0}', lines.join('\n')));
 
-			return textResult(truncate(parts.join('\n\n'), config.maxOutputChars + tailReserveMargin));
+			/**
+			 * 截断时必须明说。
+			 *
+			 * summary 的体积与引用数线性相关（实测约 100 字符/处），常规笔记远低于
+			 * 上限；但 200+ 处引用的极端笔记仍可能超。此时静默截断最危险——
+			 * 模型会以为拿到了全部引用，进而得出「这篇只引用了这些」的错误结论。
+			 */
+			const body = parts.join('\n\n');
+			const cap = config.maxOutputChars + tailReserveMargin;
+			if (body.length <= cap) {
+				return textResult(body);
+			}
+
+			const kept = body.slice(0, cap);
+			// 切在最后一个完整行，避免留下半截条目。
+			const lastBreak = kept.lastIndexOf('\n');
+			const clipped = lastBreak > 0 ? kept.slice(0, lastBreak) : kept;
+			const shown = clipped.split('\n').filter((line) => line.startsWith('- line ')).length;
+
+			return textResult(
+				clipped +
+					'\n\n' +
+					t(
+						'⚠ {0} of {1} references are shown; the rest was cut by the output limit. Call `blockNote` with `mode: "list"` for the complete list, or read sections with `blockRef` (filePath + startLine + endLine).',
+						shown,
+						referenceCount,
+					),
+			);
 		}
 
 		/**

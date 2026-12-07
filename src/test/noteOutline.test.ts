@@ -167,6 +167,74 @@ describe('buildNoteOutline 自适应折叠', () => {
 	});
 });
 
+describe('buildNoteOutline 章节范围与子树', () => {
+	it('标题块在语法上嵌套更深时，范围要覆盖整个子树', () => {
+		/**
+		 * 真实笔记结构（信息差曝光.md）：
+		 * 0  - ## 1.2 上级
+		 * 1  \t\t- ### 1.2.3 目标      ← 缩进 8，是 1.2 的子块
+		 * 2  \t\t\t- ### 2.3.1 子项    ← 缩进 12，是 1.2.3 的子块
+		 * 3  \t\t\t- ### 2.3.2 子项
+		 * 4  \t- ## 1.3 下一个         ← 缩进 4
+		 *
+		 * 按「标题语义」算，1.2.3 的边界是「下一个同级标题之前」= 行 1；
+		 * 但它的块结构延伸到行 3。只给 1 会让两个子项整段丢失。
+		 */
+		const parsed = parseMarkdown(
+			'x.md',
+			[
+				'- ## 1.2 上级',
+				'\t\t- ### 1.2.3 目标',
+				'\t\t\t- ### 2.3.1 子项',
+				'\t\t\t- ### 2.3.2 子项',
+				'\t- ## 1.3 下一个',
+			].join('\n'),
+		);
+
+		const entries = buildNoteOutline(parsed);
+		const target = entries.find((entry) => entry.title.includes('目标'));
+		expect(target).toBeDefined();
+
+		// 必须覆盖到实际子树的末行（行 3），而不是标题边界（行 1）。
+		expect(target?.endLine).toBe(3);
+	});
+
+	it('常规章节（无深度嵌套）范围不受影响', () => {
+		const parsed = parseMarkdown('x.md', SAMPLE);
+		const entries = buildNoteOutline(parsed);
+
+		// 第一节 0–4，第二节 5–6（SAMPLE 的结构）。
+		expect(entries[0]?.startLine).toBe(0);
+		expect(entries[2]?.startLine).toBe(5);
+	});
+});
+
+describe('buildNoteOutline 折叠后的兜底', () => {
+	it('标题全为三级且超过阈值时，回落到最浅层而不是返回空', () => {
+		/**
+		 * 极端情况：41 个标题、全部是 `###`。
+		 * 自适应折叠会把 effectiveMaxLevel 设为 2，过滤掉所有 level 3，
+		 * 若不兜底就会返回空数组——而调用方仍提示「只列到二级」，
+		 * 用户看到的是「有内容但被折叠」，实际什么都没有。
+		 */
+		const allH3 = Array.from({ length: 41 }, (_unused, i) => `\t- ### 小节 ${i}`).join('\n');
+		const parsed = parseMarkdown('x.md', allH3);
+
+		const entries = buildNoteOutline(parsed);
+
+		expect(entries.length).toBe(41);
+		expect(entries.every((entry) => entry.level === 3)).toBe(true);
+	});
+
+	it('显式指定 maxLevel 时不兜底（尊重调用方的明确要求）', () => {
+		const allH3 = Array.from({ length: 41 }, (_unused, i) => `\t- ### 小节 ${i}`).join('\n');
+		const parsed = parseMarkdown('x.md', allH3);
+
+		// 明确要 1 级，但全文没有 1 级标题 → 就该是空。
+		expect(buildNoteOutline(parsed, { maxLevel: 1 })).toEqual([]);
+	});
+});
+
 describe('buildNoteOutline 限制与渲染', () => {
 	it('limit 生效', () => {
 		const parsed = parseMarkdown('x.md', SAMPLE);

@@ -130,8 +130,16 @@ function computeSectionRanges(parsed: ParsedFile): Map<number, number> {
 			}
 		}
 
-		// 至少覆盖自身。
-		if (endLine < block.startLine) {
+		/**
+		 * 至少覆盖该标题块的整个子树。
+		 *
+		 * 不能只兜底到 `block.startLine`：Tine 笔记里 `###` 可能写在更深的缩进下
+		 * （例如 `## 1.2` 的子块里塞了一个 `### 1.2.3`），此时标题语义上的边界
+		 * （下一个同级标题之前）会短于它真实的块结构。真实库实测过：
+		 * `信息差曝光.md` 的「1.2.3 人脉/社交认证」目录只给 36–37，
+		 * 而它的子树延伸到 51，中间「2.3.1 大佬」「2.3.2 高价值异性」整段丢失。
+		 */
+		if (endLine < block.endLine) {
 			endLine = block.endLine;
 		}
 		ranges.set(index, endLine);
@@ -263,6 +271,25 @@ export function buildNoteOutline(parsed: ParsedFile, options: OutlineOptions = {
 	for (const heading of headings) {
 		if (heading.level <= effectiveMaxLevel) {
 			pushEntry(heading.blockIndex, heading.level, 'heading');
+		}
+	}
+
+	/**
+	 * 折叠后一条不剩时，回落到「最浅的那一层」。
+	 *
+	 * 极端但真实的情况：一篇笔记有 41 个标题、**全部是 `###`**。
+	 * 此时 `autoCollapse` 为真、`effectiveMaxLevel = 2`，所有 level 3 都被过滤，
+	 * 目录变成空数组——而 `outlineWasCollapsed()` 仍返回 true，调用方会提示
+	 * 「标题较多，只列到二级」。用户看到的是「有内容但被折叠」，实际什么都没有。
+	 *
+	 * 显式给了 `maxLevel` 时不回落：那是调用方明确要求的结果（哪怕是空）。
+	 */
+	if (entries.length === 0 && options.maxLevel === undefined && headings.length > 0) {
+		const shallowest = Math.min(...headings.map((heading) => heading.level));
+		for (const heading of headings) {
+			if (heading.level === shallowest) {
+				pushEntry(heading.blockIndex, heading.level, 'heading');
+			}
 		}
 	}
 

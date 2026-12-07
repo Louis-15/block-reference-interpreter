@@ -169,15 +169,38 @@ export class ReadBlockTool implements vscode.LanguageModelTool<ReadBlockInput> {
 
 		// 工具参数是 1-based（与报错、编辑器行号一致），内部统一用 0-based。
 		const startLine = Math.max(0, (input.startLine ?? 1) - 1);
-		const endLine =
-			input.endLine !== undefined
-				? Math.max(0, input.endLine - 1)
-				: Math.max(0, parsed.lines.length - 1);
+		const requestedEnd =
+			input.endLine !== undefined ? Math.max(0, input.endLine - 1) : undefined;
+
+		/**
+		 * 越界必须在切之前拦下来。
+		 *
+		 * 否则「只给 startLine」时 `endLine` 会被填成文件末行，`sliceLines`
+		 * 再把两个值排序夹取，于是一个明显错误的行号会被静默夹到最后一行——
+		 * 模型会以为「第 99999 行只有 1 行内容」，而不会意识到参数错了。
+		 * 给了 endLine 时却会正常报错，同一类错误两种行为，很误导。
+		 */
+		if (startLine >= parsed.lines.length) {
+			return textResult(
+				t(
+					'The requested start line ({0}) is outside this note; it has {1} lines.',
+					startLine + 1,
+					parsed.lines.length,
+				),
+			);
+		}
+
+		const endLine = requestedEnd ?? Math.max(0, parsed.lines.length - 1);
 
 		const slice = sliceLines(parsed, startLine, endLine);
 		if (slice.lines.length === 0) {
 			return textResult(
-				t('The requested range ({0}–{1}) is outside this note; it has {2} lines.', startLine + 1, endLine + 1, parsed.lines.length),
+				t(
+					'The requested range ({0}–{1}) is outside this note; it has {2} lines.',
+					startLine + 1,
+					endLine + 1,
+					parsed.lines.length,
+				),
 			);
 		}
 

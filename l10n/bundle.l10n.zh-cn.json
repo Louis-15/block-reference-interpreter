@@ -106,7 +106,7 @@
   "Select the Tine graph folder that contains pages/ and logseq/": "选择包含 pages/ 与 logseq/ 的 Tine 图谱文件夹",
   "graph directory selected manually": "手动选择图谱目录",
   "[Warning] No Markdown files matched under the graph root: {0}\n          Make sure that directory contains pages/ or journals/, or change tineBlockRef.graphRoot in the settings.": "[警告] 图谱根目录下没有匹配到任何 Markdown 文件：{0}\n        请确认该目录下有 pages/ 或 journals/，或在设置中修改 tineBlockRef.graphRoot。",
-  "[Index] Done: {0} files / {1} blocks / {2} with ID / {3} references / {4} duplicate IDs / parse {5}ms / total {6}ms": "[索引] 完成：文件 {0} / 块 {1} / 带 ID {2} / 引用 {3} / 重复 ID {4} / 解析 {5}ms / 总 {6}ms",
+  "[Index] Done: {0} files / {1} blocks / {2} with ID / {3} references / {4} duplicate IDs / list {5}ms / read {6}ms / parse {7}ms / total {8}ms": "[索引] 完成：文件 {0} / 块 {1} / 带 ID {2} / 引用 {3} / 重复 ID {4} / 枚举 {5}ms / 读取 {6}ms / 解析 {7}ms / 总 {8}ms",
   "Block Reference Interpreter: no notes found in the graph directory ({0}). Please check the graph directory setting.": "块引用解读工具：图谱目录里没有找到笔记（{0}）。请检查图谱目录设置。",
   "Block reference index built: {0} files / {1} blocks with ID / {2} references ({3}s)": "块引用索引已建立：{0} 个文件 / {1} 个带 ID 块 / {2} 处引用（{3}s）",
   "[Error] Failed to update the index for the unsaved document {0}: {1}": "[错误] 更新未保存文档索引失败 {0}：{1}",

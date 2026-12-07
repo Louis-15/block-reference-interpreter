@@ -93,6 +93,20 @@ export interface IndexStats {
 	referenceCount: number;
 	/** 存在重复定义的 UUID 数量。 */
 	duplicateIdCount: number;
-	/** 构建耗时（毫秒）。 */
+	/**
+	 * 读取文件耗时（毫秒）。
+	 *
+	 * 与 parseMs 分开统计是刻意为之：`workspace.fs.readFile` 每个文件都是一次
+	 * 跨进程往返，读取往往比解析慢一个数量级。只有拆开才能判断「索引慢」
+	 * 到底是 I/O 还是 CPU 的问题，也才能验证并发读取到底有没有收益。
+	 */
+	readMs: number;
+	/** 解析与建表耗时（毫秒）。不含读取文件的时间。 */
+	parseMs: number;
+	/**
+	 * 构建总耗时（毫秒），包含读取与解析。
+	 *
+	 * 注意：它不包含文件枚举（findFiles）的耗时，那部分由调用方单独计时。
+	 */
 	elapsedMs: number;
 }

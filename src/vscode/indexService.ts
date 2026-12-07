@@ -498,7 +498,11 @@ export class IndexService {
 		this.indexing = true;
 		const startedAt = Date.now();
 		try {
+			const listStartedAt = Date.now();
 			const files = await this.listMarkdownFiles(this.graphRoot);
+			// 单独计时：图谱很大、或图谱根不在工作区内时，文件枚举本身也可能是瓶颈。
+			// total 里包含这部分，只有拆出来才能判断该不该优化 findFiles。
+			const listMs = Date.now() - listStartedAt;
 
 			// 一个文件都没找到，几乎一定是路径配错了，而不是"笔记库恰好为空"。
 			// 不提示的话，用户只会看到工具报「未找到块」，完全不知道是索引没建起来。
@@ -515,13 +519,15 @@ export class IndexService {
 			const stats = await this.index.rebuild(files, (filePath) => readFileText(filePath));
 			this.log(
 				t(
-					'[Index] Done: {0} files / {1} blocks / {2} with ID / {3} references / {4} duplicate IDs / parse {5}ms / total {6}ms',
+					'[Index] Done: {0} files / {1} blocks / {2} with ID / {3} references / {4} duplicate IDs / list {5}ms / read {6}ms / parse {7}ms / total {8}ms',
 					stats.fileCount,
 					stats.blockCount,
 					stats.idBlockCount,
 					stats.referenceCount,
 					stats.duplicateIdCount,
-					stats.elapsedMs,
+					listMs,
+					Math.round(stats.readMs),
+					Math.round(stats.parseMs),
 					Date.now() - startedAt,
 				),
 			);

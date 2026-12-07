@@ -59,6 +59,8 @@ export class GraphIndex {
 		idBlockCount: 0,
 		referenceCount: 0,
 		duplicateIdCount: 0,
+		readMs: 0,
+		parseMs: 0,
 		elapsedMs: 0,
 	};
 
@@ -78,6 +80,8 @@ export class GraphIndex {
 			idBlockCount: 0,
 			referenceCount: 0,
 			duplicateIdCount: 0,
+			readMs: 0,
+			parseMs: 0,
 			elapsedMs: 0,
 		};
 	}
@@ -89,22 +93,39 @@ export class GraphIndex {
 	 * @param read 读取文件内容；由调用方决定用 node:fs 还是 vscode.workspace.fs
 	 */
 	async rebuild(filePaths: readonly string[], read: (path: string) => Promise<string>): Promise<IndexStats> {
-		const startedAt = Date.now();
+		const startedAt = performance.now();
 		this.clear();
+
+		/**
+		 * 读取与解析分开计时。
+		 *
+		 * 用 performance.now() 而不是 Date.now()：单文件读取常在 1ms 上下，
+		 * 毫秒粒度的时钟会把大量「小数被截断」的误差累计进统计里，
+		 * 让「读取到底占多少」这个结论失真。
+		 */
+		let readMs = 0;
+		let parseMs = 0;
 
 		for (const path of filePaths) {
 			let content: string;
+			const readStartedAt = performance.now();
 			try {
 				content = await read(path);
 			} catch {
 				// 单个文件读失败不应该让整次索引失败：跳过并继续，
 				// 否则一个被占用/权限异常的文件会让插件彻底不可用。
+				// 失败的文件同样计入读取耗时，否则统计会低估 I/O 成本。
+				readMs += performance.now() - readStartedAt;
 				continue;
 			}
+			readMs += performance.now() - readStartedAt;
+
+			const parseStartedAt = performance.now();
 			this.indexOne(path, content);
+			parseMs += performance.now() - parseStartedAt;
 		}
 
-		this.recomputeStats(Date.now() - startedAt);
+		this.recomputeStats(performance.now() - startedAt, readMs, parseMs);
 		return this.stats;
 	}
 
@@ -117,7 +138,7 @@ export class GraphIndex {
 	updateFile(path: string, content: string): void {
 		this.removeFile(path);
 		this.indexOne(path, content);
-		this.recomputeStats(this.stats.elapsedMs);
+		this.recomputeStats(this.stats.elapsedMs, this.stats.readMs, this.stats.parseMs);
 	}
 
 	/** 从索引中移除一个文件贡献的全部数据。 */
@@ -181,8 +202,15 @@ export class GraphIndex {
 		}
 	}
 
-	/** 重算统计信息。 */
-	private recomputeStats(elapsedMs: number): void {
+	/**
+	 * 重算统计信息。
+	 *
+	 * readMs / parseMs 由调用方提供：
+	 * - 全量重建时是本次实测值；
+	 * - 增量更新（updateFile / removeFile）不重新读取全库，沿用上一次全量重建的值，
+	 *   避免把「一次增量更新的耗时」误报成整库索引耗时。
+	 */
+	private recomputeStats(elapsedMs: number, readMs: number, parseMs: number): void {
 		let blockCount = 0;
 		let idBlockCount = 0;
 		let duplicateIdCount = 0;
@@ -208,6 +236,8 @@ export class GraphIndex {
 			idBlockCount,
 			referenceCount,
 			duplicateIdCount,
+			readMs,
+			parseMs,
 			elapsedMs,
 		};
 	}

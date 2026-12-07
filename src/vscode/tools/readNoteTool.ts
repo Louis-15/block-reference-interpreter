@@ -15,7 +15,7 @@ import { buildExpandedNoteWithBudget } from '../../core/expandNote';
 import type { GraphIndex } from '../../core/graphIndex';
 import { resolveBlock } from '../../core/resolve';
 import { readFileText, readConfig } from '../indexService';
-import { getBlockTitle } from '../../core/render';
+import { getBlockTitle, measureSubtree } from '../../core/render';
 import { normalizeFilePath, textResult, toDisplayPath, truncate } from './common';
 import { t } from '../../core/i18n';
 
@@ -24,11 +24,12 @@ export interface ReadNoteInput {
 	filePath: string;
 	/**
 	 * 输出模式：
+	 * - `summary` 每个引用只给目标块首行 + 子块数，一次能看全所有引用
 	 * - `expand`（默认）整篇展开块引用
 	 * - `list` 只列引用清单
-	 * - `both` 两者都要
+	 * - `both` 清单 + 展开
 	 */
-	mode?: 'expand' | 'list' | 'both';
+	mode?: 'summary' | 'expand' | 'list' | 'both';
 	/** 是否包含子块，默认 true。 */
 	includeChildren?: boolean;
 	/** 嵌套引用展开深度；不传则用配置值。 */
@@ -44,8 +45,12 @@ export interface ReadNoteInput {
  */
 const tailReserveMargin = 600;
 
-/** 引用清单里一项的可读描述。 */
-function describeReference(index: GraphIndex, uuid: string): string {
+/**
+ * 引用清单里一项的可读描述。
+ *
+ * @param detailed 是否附带子块数与字符数（summary 模式用）。
+ */
+function describeReference(index: GraphIndex, uuid: string, detailed = false): string {
 	const candidates = index.lookupBlocks(uuid);
 	if (candidates.length === 0) {
 		return t('⚠ The target block does not exist (it may have been deleted)');
@@ -57,7 +62,15 @@ function describeReference(index: GraphIndex, uuid: string): string {
 	const block = first.parsed.blocks[first.blockIndex];
 	const title = block ? getBlockTitle(block.ownLines[0] ?? '') : '';
 	const suffix = candidates.length > 1 ? t(' ({0} more duplicate definitions)', candidates.length - 1) : '';
-	return `→ ${title}${suffix}`;
+
+	if (!detailed || !block) {
+		return `→ ${title}${suffix}`;
+	}
+
+	// summary 模式额外给出「有多大」：AI 据此判断值不值得深入读。
+	const size = measureSubtree(first.parsed, first.blockIndex);
+	const meta = t('({0} child blocks, {1} chars)', block.children.length, size.chars);
+	return `→ ${title} ${meta}${suffix}`;
 }
 
 export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
@@ -102,6 +115,39 @@ export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
 		const parsed = parseMarkdown(absolutePath, content);
 		const displayPath = toDisplayPath(absolutePath, graphRoot);
 		const referenceCount = parsed.references.length;
+
+		/**
+		 * summary 模式：一次看全所有引用，但每个只给首行 + 规模。
+		 *
+		 * 为什么不并进 `list`：`list` 是「有哪些引用」，只给 UUID 和首行；
+		 * `summary` 是「这些引用各自多大」，多了子块数与字符数，
+		 * 让 AI 能判断「哪一个值得深入」。两者用途不同，输出也不同。
+		 */
+		if (mode === 'summary') {
+			const parts: string[] = [
+				t('# Note: {0}', displayPath),
+				t('{0} source lines, {1} block references in total.', parsed.lines.length, referenceCount),
+			];
+
+			if (referenceCount === 0) {
+				parts.push(t('This note contains no block references.'));
+				return textResult(parts.join('\n\n'));
+			}
+
+			parts.push(
+				t(
+					'Every reference is listed below with its target block first line and size. To read any of them in full, call `blockRef` with the UUID — or read a section directly with `blockRef` (filePath + startLine + endLine).',
+				),
+			);
+
+			const lines = parsed.references.map(
+				(hit) =>
+					t('- line {0} `{1}` {2}', hit.line + 1, hit.uuid, describeReference(index, hit.uuid, true)),
+			);
+			parts.push(t('## Block reference summary\n\n{0}', lines.join('\n')));
+
+			return textResult(truncate(parts.join('\n\n'), config.maxOutputChars + tailReserveMargin));
+		}
 
 		/**
 		 * 引用多时自动附带清单。

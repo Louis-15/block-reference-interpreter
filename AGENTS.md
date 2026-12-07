@@ -39,12 +39,26 @@ AI 自由路径（`#blockMakeRef`、`#blockLink`）**只返回补丁文本**，�
 
 两层，由一条约定隔开：**`src/core/` 中任何文件都不 import `vscode`**。
 
-- `src/core/` 纯解析与渲染：块树、引用扫描、索引、反链报告、HTML 生成、图谱探测。
-- `src/vscode/` 适配层：工具、命令、悬停、行内渲染、反链徽章与面板。
+- `src/core/` 纯解析与渲染：块树、引用扫描、索引、**笔记目录**、**按行切片**、
+  反链报告、HTML 生成、图谱探测、**文件枚举**、**变更队列**。
+- `src/vscode/` 适配层：工具、命令、悬停、行内渲染、反链徽章与面板、
+  配置读取、文件系统适配、编辑器防抖、变更重放、图谱根探测。
 
 约定带来的直接好处是 `src/test/` 能在 plain Node 下跑完全部测试，不需要启动
 VS Code 宿主。往 core 里塞 `vscode` 依赖会一次性摧毁这个能力——需要宿主能力时，
 把判断需要的信息作为参数传进来，而不是 import。
+
+**`indexService.ts` 一度涨到 734 行（超过 600 行的红线），已按职责拆开。**
+新增能力时不要往它里面堆，按下面这条线判断归属：
+
+| 关注点 | 去处 |
+|---|---|
+| 配置默认值 | `vscode/config.ts` |
+| 文件系统读写 | `vscode/workspaceFs.ts` |
+| 图谱根探测 | `vscode/graphRootResolver.ts` |
+| 重建期间的变更排队 | `core/pendingChanges.ts` + `vscode/indexReplay.ts` |
+| 编辑器防抖与关闭回滚 | `vscode/documentDebouncer.ts` |
+| 文件枚举规则 | `core/graphFiles.ts` |
 
 **回车 / 块内换行**也遵守这条边界：判断逻辑在 `src/core/blockSplit.ts`（纯函数），
 `src/vscode/enterBehavior.ts` 只负责接收命令、执行编辑。新增按键行为时先写 core
@@ -63,16 +77,24 @@ VS Code 宿主。往 core 里塞 `vscode` 依赖会一次性摧毁这个能力�
 真实耗时远大于工具本身的执行时间。所以：能一次算完的不要拆成两次，
 但也不要为了合并而在一个工具里塞进互相独立的职责。
 
-由此产生两个约定：
+由此产生三个约定：
 
 - **`#blockLink` 是引用任务的默认入口**。它把「定位 → 生成 UUID → 算 `id::` 补丁
   → 算引用落点补丁」压成一次调用。拆分版（`#blockFind` + `#blockMakeRef` +
   手写引用）只保留给「只想补 ID、不写落点」这类单一需求。
 - **寻找结构不要靠模型扫文件**。`#blockFind` 的 `headingsOnly` + `headingLevel`
   就是为此存在；模型用终端 grep 或 powershell 扫全库，既慢又容易漏。
+- **读笔记默认「目录 → 精读」，不是整篇展开**。`#blockFind` 的 `outline: true`
+  给目录（几百字符），`#blockRef` 的 `filePath` + 行范围读那一节。
+  实测整篇展开体积是原文的 2.5 倍，2 万字符预算下 34 处引用只装得下 1 处——
+  「一次给全」在这里是假象，只会换来截断和更多往返。
 
 反过来，工具**不**替模型做需要判断的事：引用写在哪一段、用不用 embed、
 说明文字写什么，都必须由调用方传参。工具只消除机械步骤和格式风险。
+
+**输出体积是硬约束，不是可以「尽量塞」的软目标。** 任何新增工具或模式都要先
+问：最坏情况下（引用最密、块最大）输出多大？超了就分批或降级为摘要，
+不要让宿主替我们截断——宿主截断出来的半截内容会让模型得出片面结论。
 
 ## 验证
 
@@ -163,6 +185,41 @@ Webview，代价是失去 Ctrl+F 与自由复制。
 **CSP 的 `style-src 'nonce-...'` 会拦掉内联 style 属性。** 缩进层级、颜色等一律写成
 预定义 class（`.d1`~`.d8`、`.lv1`~`.lv8`），不能用 `style="..."`。
 
+**`vscode.workspace.findFiles` 首次调用要唤醒文件搜索服务，实测 0.5–0.9 秒。**
+它是全量索引里最贵的一步，比读文件加解析还慢。图谱的文件范围其实是静态可枚举的
+（include 默认带固定目录前缀），所以 `core/graphFiles.ts` 改为直接从 include 模式
+取出目录前缀、递归那几个目录。**判定语义没有变**（仍用 `matchSimpleGlob`），
+换掉的只是「怎么找」。没有静态前缀的模式（`**/*.md`）会自动退回从图谱根遍历。
+
+**并发读取必须按原始顺序提交，不能按完成顺序。** `GraphIndex.byId` 用数组承载
+重复 ID，提交顺序直接决定 `lookupBlocks` 的候选顺序；`listFiles()` 的顺序也会进
+工具输出。按完成顺序提交会让两次重建的结果抖动，表现为「重复 ID 的候选顺序
+每次都不一样」。
+
+**并发读取会放大「重建期间的写入」这个竞态。** 重建先 `clear()` 再读，若这期间
+watcher 或编辑器防抖直接 `updateFile`，数据会先写进索引、随后又被提交阶段记一次，
+同一文件在 `byId` 里出现两次，表现为「重复 ID」误报。并发把窗口从几毫秒扩大到
+几百毫秒，必须用 `PendingChangeQueue` 显式排队，结束后重放。**内存内容优先于磁盘**，
+否则会丢掉用户未保存的编辑。
+
+**计时必须用 `performance.now()`，且分项要按墙钟归集。** `Date.now()` 的毫秒截断
+在上千文件累加后会让归因失真。并发场景下更不能「累加每个文件的等待时间」——
+重叠的等待会被重复计入，出现「读取 2261ms / 总 179ms」这种自相矛盾的数字。
+正确做法是两阶段：并发读完（墙钟计 readMs），再串行解析（墙钟计 parseMs）。
+
+**`elapsedMs` 必须代表用户真实等待的时间。** 曾出现通知显示 0.6 秒、日志实际
+1.5 秒的情况——因为 `elapsedMs` 漏算了文件枚举。任何「用户看得到的耗时」都要
+把枚举算进去，否则用户会对优化效果产生错误认知。
+
+**按行读取的范围对齐只能「向上扩到起始行的所属块」，不能因为父块重叠就吞下
+它的子孙。** 真实笔记里一个章节标题块的 `endLine` 会覆盖整章（含所有子章节）；
+若按「重叠就纳入整个 endLine」处理，请求 19 行会返回 333 行。
+`core/lineSlice.ts` 的 `alignToBlocks` 已按此修正，并有防回归用例。
+
+**`package.nls.json` 里重复的键会静默取最后一个。** 多次改动累积出过
+`tineBlockRef_readBlock.modelDescription` 定义两遍的情况，旧定义被悄悄保留。
+改文案后跑一次 `ConvertFrom-Json` 计数，或用脚本核对键唯一性。
+
 **模板字符串内的 CSS 注释不能出现反引号。** `const STYLES = \`...\`` 里的 CSS 注释写了
 反引号会提前终止字符串，报出的是一串看似无关的算术类型错误。
 
@@ -175,8 +232,7 @@ Webview，代价是失去 Ctrl+F 与自由复制。
 `blockFind` / `blockLink` / `blockMakeRef` / `blockCheck`。写指令、写文档、
 让 AI 引用时用后者，前者只在源码里出现。
 
-**块引用前面必须有空白，这是 Tine / Logseq 的原生规则。** 只识别「行首」或
-「空白之后」的 `((uuid))` 与 `{{embed`，`参考：((uuid))` 这种紧贴前文的写法在
+**块引用前面必须有空白，这是 Tine / Logseq 的原生规则。** 只识别「行首」或「空白之后」的 `((uuid))` 与 `{{embed`，`参考：((uuid))` 这种紧贴前文的写法在
 本扩展里能扫到（所以 VS Code 里看着正常），粘回 Tine 却是死链。审计用
 `reference-tight-prefix` 警告覆盖它。
 
@@ -220,10 +276,14 @@ Webview，代价是失去 Ctrl+F 与自由复制。
 
 ## 体量
 
-`src/vscode/indexService.ts`（711 行）已超过 600 行红线；
-`src/core/backlinkHtml.ts`（452 行）超过 400 行警戒线，`src/vscode/inlineRenderer.ts`（394 行）
-就在线上。
-新功能另开文件；要往这几个文件里加逻辑时，先提出拆分方案再动手。
+`src/vscode/indexService.ts` 曾达 734 行（超过 600 行红线），已按职责拆到 544 行：
+配置读取、文件系统适配、图谱根探测、变更重放、编辑器防抖各自独立成模块
+（见「架构」一节的归属表）。**这是拆分的模板**：先按职责切成纯函数模块，
+再让原文件只保留编排。
+
+当前接近红线的文件：`src/core/backlinkHtml.ts`（约 450 行，超 400 行警戒线）、
+`src/vscode/inlineRenderer.ts`（约 394 行，就在线上）。
+新功能另开文件；要往这两个文件里加逻辑时，先提出拆分方案再动手。
 拆分时同步拆对应的 `src/test/*.test.ts`，保持覆盖率不变。
 
 `src/core/blockParser.ts` 一度因新增「顶格标题是块」涨到 445 行，已按职责拆出
@@ -236,7 +296,6 @@ Webview，代价是失去 Ctrl+F 与自由复制。
 `backlinkReport.ts` + `backlinkReportTypes.ts` + `backlinkReportText.ts` +
 `backlinkReportRender.ts`，对应测试也从单个 532 行的文件拆成
 `backlinkReport.test.ts` + `backlinkReportRender.test.ts` + `backlinkReportFixture.ts`。
-这次拆分可以作为后续拆分的模板：先按职责切成纯函数模块，再让原文件只保留编排。
 
 ## 会被打进扩展包的东西
 

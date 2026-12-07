@@ -1,6 +1,6 @@
 ---
 name: '块引用：读取与生成'
-description: '读或写 Tine/Logseq 笔记时使用。读：遇到 ((uuid)) 或 {{embed ((uuid))}} 必须调用 #blockRef / #blockNote / #blockBacklinks 展开真实内容。写：新建块用 #blockNewId 生成 id::，给已有块补 ID 用 #blockFind + #blockMakeRef，写完用 #blockCheck 校验。包含大纲格式规则（块内软换行 vs 子块）。'
+description: '读或写 Tine/Logseq 笔记时使用。读笔记的顺序：先用 #blockFind(outline:true) 看目录定位，再用 #blockRef(filePath+行范围) 精读；#blockNote 只在确需全貌时用。遇到 ((uuid)) 用 #blockRef 展开。写：新建块用 #blockNewId 生成 id::，给已有块补 ID 用 #blockFind + #blockMakeRef，写完用 #blockCheck 校验。包含大纲格式规则（块内软换行 vs 子块）。'
 applyTo: '**'
 ---
 
@@ -13,43 +13,83 @@ applyTo: '**'
 **硬性规则**：
 
 1. 读到 `((uuid))` 或 `{{embed ((uuid))}}`，**必须调用 `#blockRef`** 获取目标块真实内容。不要猜测，不要跳过，不要仅凭上下文脑补。
-2. 要理解一整篇笔记时，**优先调用 `#blockNote`**，而不是普通文件读取——普通读取只能看到 UUID。
-3. 想知道某条结论被谁引用，调用 `#blockBacklinks`。
-4. 工具返回「未找到」时，**如实告诉用户**该引用无法解析，不要编造内容。
+2. **读笔记前先看目录**：要知道「这篇笔记讲了什么」，先调 `#blockFind`（`outline: true` + `filePath`），拿到每节的行范围与引用数，再用 `#blockRef`（`filePath` + `startLine` + `endLine`）只读需要的那一节。
+3. 只有**确实需要全貌**（例如通读全文、校对、做整体摘要）时，才用 `#blockNote`。它是最后手段，不是默认选择。
+4. 想知道某条结论被谁引用，调用 `#blockBacklinks`。
+5. 工具返回「未找到」时，**如实告诉用户**该引用无法解析，不要编造内容。
+
+> ⚠️ **为什么不要一上来就 `#blockNote`**：整篇展开后体积平均是原文的 2.5 倍，
+> 一篇 65 处引用的笔记只装得下 10 处，剩下 55 处还得再问一遍。
+> 目录只要几百字符就能看清结构，这才是快的那条路。
 ## 二、读笔记与写笔记的工具
 
 | 工具 | `#` 引用名 | 何时用 |
 |---|---|---|
-| 按 UUID 读块 | `#blockRef` | 已知 UUID，要看它指向的块 + 全部子块 |
-| 读整篇笔记 | `#blockNote` | 要理解一篇笔记的全貌 |
+| 按 UUID 读块 | `#blockRef`（`blockIds`） | 已知 UUID，要看它指向的块 + 全部子块 |
+| **按行读一节** | `#blockRef`（`filePath` + 行范围） | **看目录后精读**，只取需要的那几行 |
+| 查笔记目录 | `#blockFind`（`outline: true`） | **读长笔记的第一步**：看结构与各节引用数 |
+| 看引用规模摘要 | `#blockNote`（`mode: "summary"`） | 想知道「引用了什么、各自多大」；不会被截断 |
+| 读整篇笔记 | `#blockNote`（`mode: "expand"`） | 确实需要全貌时才用（体积大、易截断） |
 | 查反向链接 | `#blockBacklinks` | 想知道谁引用了这个块 |
 | 生成新 ID | `#blockNewId` | 新建块且这个块需要被别处引用 |
-| 查找块 | `#blockFind` | 按标题/内容找已有块，拿 UUID 或行号；也可列举整篇笔记的大纲 |
+| 查找块 | `#blockFind`（`query`） | 按标题/内容找已有块，拿 UUID 或行号 |
 | 一次链接多个块 | `#blockLink` | **引用已有块的默认选择**，一次调用算完补 ID + 写引用 |
 | 准备引用补丁 | `#blockMakeRef` | 只需引用单个块、且只想补 ID 时 |
 | 校验 | `#blockCheck` | 写完 `id::` 或 `((uuid))` 后检查 |
+
+### 读长笔记的正确顺序（最重要的一条）
+
+```text
+① #blockFind { filePath: "pages/傲娇.md", outline: true }
+   → 拿到目录：每节的行范围 + 该节引用数（几百字符）
+
+② #blockRef { filePath: "pages/傲娇.md", startLine: 2624, endLine: 2630 }
+   → 只读命中的那一节，范围内的引用自动展开
+```
+
+看到目录里「行 2624–2630  71.3 毒舌讽刺型  5 处引用」，就只读那 7 行。
+**不要因为「想知道上下文」就去展开整篇**——需要相邻章节时再补一次按行读即可。
 
 ### 列举笔记结构（找「第 N 个标题」的正确做法）
 
 要引用「某篇笔记的第 2 个二级标题」这类位置，**不要用终端扫文件**。一次调用：
 
 ```text
-#blockFind { filePath: "pages/傲娇.md", headingsOnly: true, headingLevel: 2, limit: 200 }
+#blockFind { filePath: "pages/傲娇.md", outline: true }
 ```
 
-返回按文件顺序编号的单行清单，一级到四级标题都能查：
+返回每节的行范围与该节的引用数（几百字符，绝不会被截断）：
 
 ```text
-1. pages/傲娇.md:5    # 11 行为模式概括   no id
-2. pages/傲娇.md:53   # 12 收到情感表达   id: 68010957-…
+Format: `startLine–endLine  # level title  N references`. Pass the range to `#blockRef`.
+
+   2615–2660  # 71 举例  26 处引用
+   2616–2619    ## 71.1 嘴硬否定型  3 处引用
+   2624–2630    ## 71.3 毒舌讽刺型  5 处引用
 ```
 
-`headingLevel` 省略时返回所有层级；`query` 留空表示不按关键词过滤（必须同时给 `filePath`）。
+父章节的引用数**包含子章节**（上例「# 71 举例」的 26 处含 71.1~71.11）。
+
+拿到行范围后，用 `#blockRef` 精读：
+
+```text
+#blockRef { filePath: "pages/傲娇.md", startLine: 2624, endLine: 2630 }
+```
+
+只会返回那 7 行，范围内的 5 处引用自动展开。
+
+**没有标题的笔记**会自动退化为「块首行清单」，同样带行范围与引用数。
+
+`outline: true` 取代了旧的 `headingsOnly`：后者只列标题，没有行范围也没有引用数，无法据此精读。仅在明确只要某一层标题时仍可用 `headingsOnly` + `headingLevel`。
 
 ### blockNote 的模式选择（决定能不能读到内容）
 
-- 不确定这篇笔记有多少引用 → **先用 `mode: "list"`**。它只返回清单（行号 + UUID + 目标块首行），通常几 KB，绝不会被截断。
-- 确认引用不多、或需要完整上下文 → 用 `mode: "expand"`（默认）。
+- **读长笔记优先用「目录 + 按行读」**（见上），不要用 `blockNote`。
+- 想知道「这篇笔记引用了些什么、各自多大」→ `mode: "summary"`。
+  每处引用只给目标首行 + 子块数 + 字符数，几十处引用也只占几千字符，**永远不会被截断**。
+  看完再决定深入读哪一个。
+- 确实需要全貌、且引用不多 → `mode: "expand"`（默认）。
+- 只想列出 UUID 与首行、不在乎规模 → `mode: "list"`。
 - 若返回里出现「**以下 N 处块引用未展开**」，说明超了输出预算，**用 `blockRef` 逐个读取那些 UUID**。
 
 ### blockBacklinks 的输出结构
@@ -68,7 +108,8 @@ applyTo: '**'
 
 ### 反面教材
 
-对引用很多的笔记一次性调 `expand`，拿到被截断的半截内容后改用 grep / view 读源文件——那样只能看到 UUID，等于完全没读。正确做法是 `mode:list` → 挑需要的 `blockRef`。
+**对引用很多的笔记一次性调 `blockNote` 的 `expand`**，拿到被截断的半截内容后改用 grep / view 读源文件——那样只能看到 UUID，等于完全没读。
+正确做法是 `blockFind(outline)` → 挑需要的行范围 → `blockRef(filePath + 行范围)`。
 
 ## 三、笔记结构说明
 
@@ -221,9 +262,10 @@ applyTo: '**'
 
 | 任务 | 调用链 |
 |---|---|
+| **读懂一篇长笔记的某一节** | `#blockFind`(outline) → `#blockRef`(filePath + 行范围) |
 | 把 1~N 个已有块引用到另一篇笔记 | `#blockFind` → `#blockLink` → 应用补丁 → `#blockCheck` |
 | 只查某个块被谁引用 | `#blockBacklinks` |
-| 读笔记并展开引用 | `#blockNote` |
+| 确实需要整篇全貌 | `#blockNote` |
 | 新建块并让它可被引用 | `#blockNewId` → 写入 → `#blockCheck` |
 
 一次「引用 2 个块」的完整任务，**4 次调用内结束**。超过就说明你在绕路。

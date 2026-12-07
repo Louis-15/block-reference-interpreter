@@ -52,8 +52,9 @@ All four behave identically in inline rendering, hover preview, AI tools and exp
 
 | Feature | Description |
 |---|---|
-| Index | Background scan of `pages/` and `journals/`, building UUID → block and UUID → reference maps in memory. Built and maintained automatically as soon as a vault is opened |
-| AI tools (8) | Read blocks, whole notes and backlinks; generate new block IDs, find blocks and outlines, link blocks in one call, prepare reference patches, and audit references |
+| Index | Background scan of `pages/` and `journals/`, building UUID → block and UUID → reference maps in memory. Built and maintained automatically as soon as a vault is opened. **Cold start measured at 0.5–0.7s** for 1166 notes / 4.27 MB |
+| AI tools (8) | Read a block, a section by line range, a whole note, an outline or backlinks; generate new block IDs, find blocks, link blocks in one call, prepare reference patches, and audit references |
+| **Read on demand** | `#blockFind` (`outline: true`) returns an outline in a few hundred characters; `#blockRef` (`filePath` + line range) then reads just that section. Expanding a whole note costs ~2.5× its size and is usually truncated — this path finishes in two calls |
 | Block reference generation | AI writes valid `id::` and `((uuid))` via `#blockNewId`, `#blockFind`, `#blockLink`, `#blockMakeRef` and `#blockCheck`; you can also right-click and copy a reference or embed in one step |
 | One-call linking | `#blockLink` adds any missing `id::`, computes indentation and level, and guarantees the leading space — the whole `find → makeRef → write` chain collapses into one call plus one audit |
 | Inline rendering | Shows `((uuid))` as the target block's title, and reveals the real UUID on the line your cursor is on so it stays fully editable |
@@ -122,7 +123,13 @@ Work through these six checks in order.
 
 **3.1 Extension installed** — `Ctrl+Shift+P` → **Extensions: Show Installed Extensions** → search "Block Reference". Or `code --list-extensions --show-versions | Select-String block-reference`.
 
-**3.2 Index built** — open your vault folder. You should see a notification such as `Block reference index built: 842 files / 917 blocks with ID / 1036 references (0.3s)`. If not, open the output channel and look for `[Index] Graph root:` — no such line means the vault was not detected (open the **folder**, not a single file, and make sure it contains both `pages/` and `logseq/`).
+**3.2 Index built** — open your vault folder. You should see a notification such as `Block reference index built: 1166 files / 1274 blocks with ID / 1444 references (0.6s)`. If not, open the output channel and look for `[Index] Graph root:` — no such line means the vault was not detected (open the **folder**, not a single file, and make sure it contains both `pages/` and `logseq/`).
+
+The same log line breaks the index cost into stages, so you can tell I/O from parsing:
+
+```text
+[Index] Done: 1166 files / 63798 blocks / 1274 with ID / 1444 references / 0 duplicate IDs / list 38ms / read 96ms / parse 117ms / total 253ms
+```
 
 **3.3 Instructions loaded** — `Ctrl+Shift+P` → **Chat: Open Customizations** → **Instructions** → **Workspace** should list one entry.
 
@@ -138,11 +145,11 @@ Work through these six checks in order.
 
 | `#` name | Purpose |
 |---|---|
-| `#blockRef` | Read a block and all its children by UUID |
-| `#blockNote` | Read a whole note with every block reference expanded |
+| `#blockRef` | Read a block by UUID, **or read one section of a note by line range** (`filePath` + `startLine` / `endLine`) |
+| `#blockNote` | Read a whole note: `summary` (per-reference size), `expand` (full), `list`, `both` |
 | `#blockBacklinks` | Find where a block is referenced |
 | `#blockNewId` | Generate fresh Tine / Logseq block IDs (UUID v4) with the exact `id::` line and reference text |
-| `#blockFind` | Search blocks by title or body; also lists a note's outline in one call (`filePath` + `headingsOnly` + `headingLevel`) |
+| `#blockFind` | Search blocks by title or body; **or list a note's outline with line ranges and per-section reference counts** (`outline: true`) |
 | `#blockLink` | Link one or more existing blocks into a note in a single call: adds missing `id::`, computes the exact reference blocks and returns every patch at once |
 | `#blockMakeRef` | Produce a precise patch (`oldText` / `newText` plus unified diff) for a block without `id::` |
 | `#blockCheck` | Audit `id::` placement, dangling references, duplicate UUIDs, malformed references, and references with no preceding space |
@@ -151,7 +158,42 @@ Reading and auditing tools are memory-only. `#blockLink` and `#blockMakeRef` ret
 
 `#blockLink` is the fast path: the whole `find → makeRef → write reference` chain collapses into one call (plus one `#blockCheck`). A typical "reference two blocks" task finishes in four tool calls, and the leading space that Tine / Logseq require before `((uuid))` is inserted by the tool, so it cannot be forgotten.
 
-`#blockNote` has three modes: `list` (just the reference list — several KB, prefer it when there are many references), `expand` (default, full expansion), and `both`. Beyond eight references `expand` attaches the list automatically and reports any lines that exceeded the output budget.
+### Reading a note: don't expand the whole thing
+
+Expanding a whole note inflates it by roughly **2.5×** (measured on a 1166-note vault). With a 20,000-character output budget, a note with 65 references only fits about **10 of them** — you pay the most expensive call and get the least complete result.
+
+The cheap path is two calls:
+
+```text
+① #blockFind { filePath: "pages/note.md", outline: true }
+   → a few hundred characters: every section's line range + reference count
+
+② #blockRef { filePath: "pages/note.md", startLine: 2624, endLine: 2630 }
+   → just that section, with the references inside it expanded in place
+```
+
+The outline looks like this (format: `startLine–endLine  # level title  N references`):
+
+```text
+   2615–2660  # 71 Examples                    26 references
+   2616–2619    ## 71.1 Stubborn denial         3 references
+   2624–2630    ## 71.3 Sarcastic mockery        5 references
+```
+
+A parent section's count **includes its subsections**. Notes without headings fall back to a block-first-line listing, still with line ranges and counts.
+
+When a note has more than 40 headings, only levels 1–2 are listed and the result says so; pass `headingLevel: 3` to drill into one section.
+
+### `#blockNote` modes
+
+| mode | Output | Use when |
+|---|---|---|
+| `summary` | Every reference with target first line, child-block count and character count | **You want to scan what a note refers to.** ~93 chars per reference, so it is never truncated by the budget |
+| `expand` (default) | Full in-place expansion | You genuinely need the whole note, and it has few references |
+| `list` | Reference list only (line, UUID, target first line) | You only need the UUIDs |
+| `both` | List plus expanded content | Both |
+
+Measured on a 34-reference note: `summary` = 3,210 characters covering all 34; `expand` = 21,311 characters covering **1 of 34**.
 
 #### Listing a note's structure
 
@@ -295,6 +337,8 @@ There is exactly one write path, and you trigger it yourself: **Block Reference:
 
 Only `pages/` and `journals/` are indexed. Backlink badge position and panel placement differ from Tine for the reasons above. Badges depend on `editor.inlayHints.enabled`. The expanded view has no Ctrl+F (use the webview's own find). With several vaults open only one is indexed. Dangling references and duplicate IDs are reported explicitly rather than silently.
 
+**Whole-note expansion is capped by a 20,000-character budget.** A reference-dense note (34 references, 89k characters) will not fit and only part of it gets expanded. Use the outline + line-range path, or `summary` mode, when you need the full picture.
+
 References glued to preceding text (`参考：((uuid))`) parse in this extension but do not render in Tine / Logseq. `#blockCheck` reports them as `reference-tight-prefix`; the fix is one space.
 
 In `replace` inline-rendering mode the original UUID is compressed to zero width, so the cursor cannot reach the right side of a reference. Use the default `activeLine` mode (or `append`) if you edit references often.
@@ -317,7 +361,7 @@ npm test           # unit tests + real-vault smoke tests
 npm run typecheck
 ```
 
-Parsing logic lives in `src/core/` and deliberately does not import `vscode`, so all 320 tests run in plain Node. See [AGENTS.md](https://github.com/Louis-15/block-reference-interpreter/blob/main/AGENTS.md) for architecture notes, publishing flow and platform pitfalls.
+Parsing logic lives in `src/core/` and deliberately does not import `vscode`, so all 551 tests run in plain Node. See [AGENTS.md](https://github.com/Louis-15/block-reference-interpreter/blob/main/AGENTS.md) for architecture notes, publishing flow and platform pitfalls.
 
 ---
 
@@ -394,8 +438,9 @@ Tine 与 Logseq 均提供反链面板，VS Code 原生不具备。本插件的�
 
 | 功能 | 说明 |
 |---|---|
-| 索引 | 后台扫描 `pages/` 与 `journals/`，建立 UUID → 块、UUID → 引用的内存索引。打开笔记库即自动建立并持续维护，无需手动操作 |
-| AI 工具（8 个） | 读取块 / 整篇笔记 / 反链，生成新块 ID、查找块与大纲、一次链接多个块、准备引用补丁、校验引用 |
+| 索引 | 后台扫描 `pages/` 与 `journals/`，建立 UUID → 块、UUID → 引用的内存索引。打开笔记库即自动建立并持续维护，无需手动操作。**冷启动实测 0.5–0.7 秒**（1166 篇 / 4.27 MB） |
+| AI 工具（8 个） | 读块 / 按行读一节 / 整篇笔记 / 目录 / 反链，生成新块 ID、查找块、一次链接多个块、准备引用补丁、校验引用 |
+| **按需阅读** | `#blockFind`（`outline: true`）先给目录（几百字符），`#blockRef`（`filePath` + 行范围）再精读那一节。整篇展开约为原文 2.5 倍且常被截断，这条路把往返压到两次 |
 | 生成块引用 | AI 用 `#blockNewId`、`#blockFind`、`#blockLink`、`#blockMakeRef`、`#blockCheck` 写出合法的 `id::` 与 `((uuid))`；人工可通过右键菜单「复制当前块的引用 / 嵌入引用」一步完成 |
 | 一次链接多个块 | `#blockLink` 自动补 `id::`、算好缩进层级、保证引用前的空格，把「查找 → 补 ID → 写引用」压成一次调用加一次校验 |
 | 行内渲染 | 将 `((uuid))` 直接显示为目标块标题；光标所在行显示真实 UUID，可自由定位、选中与编辑 |
@@ -557,10 +602,16 @@ code --list-extensions --show-versions | Select-String block-reference
 **无需手动操作。** 打开笔记库文件夹时，插件会自动识别并建立索引，完成后在右下角显示提示：
 
 ```
-块引用索引已建立：842 个文件 / 917 个带 ID 块 / 1036 处引用（0.3s）
+块引用索引已建立：1166 个文件 / 1274 个带 ID 块 / 1444 处引用（0.6s）
 ```
 
 出现该提示即表示索引正常。
+
+输出面板里的同一行还会拆出各阶段耗时，便于判断瓶颈在 I/O 还是解析：
+
+```text
+[索引] 完成：文件 1166 / 块 63798 / 带 ID 1274 / 引用 1444 / 重复 ID 0 / 枚举 38ms / 读取 96ms / 解析 117ms / 总 253ms
+```
 
 **若未出现提示**，按顺序排查：
 
@@ -621,14 +672,95 @@ code --list-extensions --show-versions | Select-String block-reference
 
 | `#` 引用名 | 用途 |
 |---|---|
-| `#blockRef` | 按 UUID 读取块及其全部子块 |
-| `#blockNote` | 读取整篇笔记并展开其中的块引用 |
+| `#blockRef` | 按 UUID 读取块，**或按行范围读取笔记的一节**（`filePath` + `startLine` / `endLine`） |
+| `#blockNote` | 读取整篇笔记：`summary`（各引用规模）/ `expand`（完整展开）/ `list` / `both` |
 | `#blockBacklinks` | 查询引用该块的位置 |
 | `#blockNewId` | 生成新的 Tine / Logseq 块 ID（UUID v4），返回 `id::` 行与引用文本 |
-| `#blockFind` | 按标题或正文搜索块；也可用 `filePath` + `headingsOnly` + `headingLevel` 一次列出整篇笔记的大纲 |
+| `#blockFind` | 按标题或正文搜索块；**或用 `outline: true` 列出笔记目录（带行范围与各节引用数）** |
 | `#blockLink` | 一次调用把若干已有块引用进笔记：补缺失的 `id::`、算好引用块的位置与缩进，一次性给出全部补丁 |
 | `#blockMakeRef` | 为没有 `id::` 的块生成精确补丁（`oldText` / `newText` + unified diff） |
 | `#blockCheck` | 校验 `id::` 位置、悬空引用、重复 UUID、畸形引用，以及引用前缺少空格 |
+
+### 读笔记：不要一上来就展开整篇
+
+整篇展开后体积约为原文的 **2.5 倍**（1166 篇真实库实测）。20,000 字符的输出预算下，一篇 65 处引用的笔记**只装得下约 10 处**——付了最贵的代价，拿最不完整的结果。
+
+快的那条路只要两次调用：
+
+```text
+① #blockFind { filePath: "pages/傲娇.md", outline: true }
+   → 几百字符：每节的行范围 + 该节引用数
+
+② #blockRef { filePath: "pages/傲娇.md", startLine: 2624, endLine: 2630 }
+   → 只读那一节，范围内的引用就地展开
+```
+
+目录长这样（格式：`起始–结束行  # 层级 标题  引用数`）：
+
+```text
+   2615–2660  # 71 举例                    26 处引用
+   2616–2619    ## 71.1 嘴硬否定型          3 处引用
+   2624–2630    ## 71.3 毒舌讽刺型          5 处引用
+```
+
+父章节的引用数**包含子章节**。没有标题的笔记会自动退化为「块首行清单」，同样带行范围与引用数。
+
+标题超过 40 个时只列一二级，并在结果里说明；传 `headingLevel: 3` 可往下钻一层。
+
+### `#blockNote` 的四种模式
+
+| mode | 输出内容 | 适用场景 |
+|---|---|---|
+| `summary` | 每处引用的目标首行 + 子块数 + 字符数 | **想扫一遍「这篇引用了什么」**。约 93 字符/处，永远不会被预算截断 |
+| `expand`（默认） | 完整就地展开 | 确实需要全貌，且引用不多 |
+| `list` | 仅返回清单（行号 + UUID + 目标块首行） | 只需要 UUID |
+| `both` | 清单与展开内容 | 两者均需 |
+
+实测（34 处引用的笔记）：`summary` = 3,210 字符覆盖全部 34 处；`expand` = 21,311 字符**只覆盖 1 处**。
+
+`summary` 输出示例：
+
+```text
+- line 479 `68010957-...` → # 12 收到情感表达 (6 child blocks, 8554 chars)
+- line 847 `6780f128-...` → # 1 催眠 (2 child blocks, 402 chars)
+```
+
+一眼就能看出：8,554 字符那个要不要读，402 字符那个直接读掉。
+
+引用超过 8 处时，`expand` 模式会自动附加清单；超出输出预算的部分不会被展开，并在末尾列出未展开的行号。
+
+### 调用示例
+
+```text
+用 #blockNote 的 summary 模式看一下 pages/项目说明.md 引用了哪些块
+```
+
+```text
+#blockRef { filePath: "pages/傲娇.md", startLine: 2624, endLine: 2630 }
+```
+
+```text
+#blockRef 3f7a1c2e-5b9d-4a11-8c3e-1d2f4b6a8c01
+```
+
+### 列举笔记结构（找「第 N 个标题」）
+
+要引用「某篇笔记的第 2 个二级标题」这类位置，**不要让 AI 用终端扫文件**。一次调用：
+
+```text
+#blockFind { filePath: "pages/傲娇.md", headingsOnly: true, headingLevel: 2, limit: 200 }
+```
+
+返回按文件顺序编号、每条一行的清单，1–6 级标题都能查：
+
+```text
+1. pages/傲娇.md:5    # 11 行为模式概括   no id
+2. pages/傲娇.md:53   # 12 收到情感表达   id: 68010957-…
+```
+
+`headingLevel` 省略时返回全部层级；`query` 留空表示不按关键词过滤（此时必须给 `filePath`，否则会退化成「把全库块都倒出来」）。`limit` 上限为 200。
+
+> 只想**读**某篇笔记的结构时，用 `outline: true` 而不是 `headingsOnly`——前者多给行范围与引用数，可以直接拿去按行精读。
 
 ### 写笔记时的推荐顺序
 
@@ -638,43 +770,6 @@ code --list-extensions --show-versions | Select-String block-reference
 4. 写完：`#blockCheck` 一次，有错误先修。
 
 一次「引用 2 个块」的标准任务在 **4 次调用内**结束。`#blockLink` 会同时解决三件容易出错的事：补 `id::`、算出引用块的缩进层级、保证 `((uuid))` 前面有空格。
-
-### `#blockNote` 的三种模式
-
-| mode | 输出内容 | 适用场景 |
-|---|---|---|
-| `list` | 仅返回清单（行号 + UUID + 目标块首行） | **引用较多时优先使用**，输出通常仅数 KB |
-| `expand`（默认） | 完整展开 | 引用较少、需要完整上下文 |
-| `both` | 清单与展开内容 | 两者均需 |
-
-引用超过 8 处时，`expand` 模式会自动附加清单；超出输出预算的部分不会被展开，并在末尾列出未展开的行号。
-
-### 调用示例
-
-```
-用 #blockNote 读取 pages/项目说明.md，说明第 8 行的块引用指向什么内容
-```
-
-```
-#blockRef 3f7a1c2e-5b9d-4a11-8c3e-1d2f4b6a8c01
-```
-
-### 列举笔记结构（找「第 N 个标题」）
-
-要引用「某篇笔记的第 2 个二级标题」这类位置，**不要让 AI 用终端扫文件**。一次调用：
-
-```
-#blockFind { filePath: "pages/傲娇.md", headingsOnly: true, headingLevel: 2, limit: 200 }
-```
-
-返回按文件顺序编号、每条一行的清单，1–6 级标题都能查：
-
-```
-1. pages/傲娇.md:5    # 11 行为模式概括   no id
-2. pages/傲娇.md:53   # 12 收到情感表达   id: 68010957-…
-```
-
-`headingLevel` 省略时返回全部层级；`query` 留空表示不按关键词过滤（此时必须给 `filePath`，否则会退化成「把全库块都倒出来」）。`limit` 上限为 200。
 
 ### 一次链接多个块
 
@@ -1129,6 +1224,7 @@ AI 会调用 `#blockBacklinks`，获得与面板**完全相同**的分组、排�
 - 反链的**引用数显示位置**为块首行行尾，而非 Tine 那样的块右上角浮动数字；**面板位置**为编辑器旁的标签页，而非 Tine 的右侧内嵌栏。功能一致，位置受 VS Code 扩展模型限制。
 - 反链徽章依赖 `editor.inlayHints.enabled`；关闭后徽章消失且无提示（将 `backlinks.style` 改为 `lens` 可绕过）。
 - 展开全文仅提供网页版，不支持 Ctrl+F 查找（网页内可使用浏览器自带的查找功能）。反链面板可通过 `backlinks.panel = text` 切回可查找的文本版。
+- **整篇展开有 2 万字符预算**：一篇引用密集的笔记（如 34 处引用、8.9 万字符）展开后会远超预算，只能展开一部分。需要完整内容时改用「目录 + 按行精读」，或用 `summary` 模式先看各引用规模。
 - 同时打开多个笔记库时仅索引其中一个（当前文件所属者优先，其次为第一个工作区文件夹）。需要切换时使用「块引用：选择 Tine 图谱目录」。
 - 悬空引用（目标块已被删除）会明确标注为「未找到」，不会静默失败。
 - 重复 ID（同一 UUID 出现在多个文件）会列出全部候选并提示歧义。
@@ -1183,8 +1279,8 @@ npm run typecheck  # 类型检查
 ## 目录结构
 
 ```
-src/core/       纯解析层（块树、引用扫描、索引、反链报告、渲染、图谱探测与路径匹配），不依赖 vscode
-src/vscode/     VS Code 适配层（工具、命令、悬停、行内渲染、反链徽章与面板）
+src/core/       纯解析层（块树、引用扫描、索引、笔记目录、按行切片、反链报告、渲染、图谱探测与路径匹配），不依赖 vscode
+src/vscode/     VS Code 适配层（工具、命令、悬停、行内渲染、反链徽章与面板、配置读取、文件系统适配、防抖与变更重放）
 src/test/       单元测试与真实笔记库冒烟测试
 templates/      分发给用户的模板文件（笔记库指令）
 docs/           开发者内部文档（已 gitignore，不对外发布）

@@ -337,7 +337,7 @@ function registerLanguageModelTools(
 
 	try {
 		context.subscriptions.push(
-			vscode.lm.registerTool('tineBlockRef_readBlock', new ReadBlockTool(getIndex, ensureReady)),
+			vscode.lm.registerTool('tineBlockRef_readBlock', new ReadBlockTool(getIndex, ensureReady, getGraphRoot)),
 			vscode.lm.registerTool('tineBlockRef_readNote', new ReadNoteTool(getIndex, ensureReady, getGraphRoot)),
 			vscode.lm.registerTool(
 				'tineBlockRef_findBacklinks',

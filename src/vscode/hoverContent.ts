@@ -16,8 +16,8 @@
 
 import * as vscode from 'vscode';
 
-import type { BlockLookupResult, GraphIndex } from '../core/graphIndex';
-import { getBlockTitle, measureSubtree, renderBlockTree, stripHeadingMarks } from '../core/render';
+import type { GraphIndex } from '../core/graphIndex';
+import { getBlockTitle, renderBlockTreeWithSize, stripHeadingMarks } from '../core/render';
 import { encodeCommandArgs } from './tools/common';
 import { t } from '../core/i18n';
 
@@ -96,18 +96,29 @@ export function buildBlockHover(
 			markdown.appendMarkdown(`---\n\n${t('**Candidate {0} / {1}**', candidateIndex + 1, candidates.length)}\n\n`);
 		}
 
-		const size = measureSubtree(candidate.parsed, candidate.blockIndex);
 		const sourcePath = vscode.workspace.asRelativePath(candidate.location.path, false).replace(/\\/g, '/');
+		const rawTitle = getBlockTitle(block.ownLines[0] ?? '');
+		const title = config.stripHeadingMarks ? stripHeadingMarks(rawTitle) : rawTitle;
+
+		/**
+		 * 尺寸与预览正文一次遍历拿到。
+		 *
+		 * 预览选项（`hoverPreviewLines` 截断、隐藏属性）与这里的尺寸无关：
+		 * 尺寸统计的是原始块树，所以合并后两者仍然是同一组数字。
+		 */
+		const { text: renderedText, size } = renderBlockTreeWithSize(candidate.parsed, candidate.blockIndex, {
+			includeChildren: true,
+			hideProperties: config.hideProperties,
+			stripHeadingMarks: config.stripHeadingMarks,
+		});
+
 		markdown.appendMarkdown(
 			`${t('`{0}` line {1} · {2} lines / {3} characters', sourcePath, block.startLine + 1, size.lines, size.chars)}\n\n`,
 		);
-
-		const rawTitle = getBlockTitle(block.ownLines[0] ?? '');
-		const title = config.stripHeadingMarks ? stripHeadingMarks(rawTitle) : rawTitle;
 		markdown.appendMarkdown(`**${title}**\n\n`);
 
 		if (config.hoverPreviewLines > 0) {
-			const preview = buildPreview(candidate, config, title);
+			const preview = buildPreviewFromRendered(renderedText, config, title);
 			if (preview) {
 				// 用代码块包裹：既能保留缩进结构，也避免笔记里的 ==高亮== 等语法在 hover 里被渲染。
 				markdown.appendCodeblock(preview, 'markdown');
@@ -123,24 +134,21 @@ export function buildBlockHover(
 }
 
 /**
- * 生成预览文本：渲染整棵子树后按行截断。
+ * 生成预览文本：从已渲染的子树文本里按行截断。
  *
  * 预览刻意包含子块：只显示块首行往往是一句概括，「背后的内容」恰恰在子块里。
+ *
+ * 与「自己再渲染一遍」相比：调用方通常为了显示尺寸已经渲染过一次，
+ * 重复渲染同一棵子树是纯浪费。
  *
  * @param displayedTitle 上方已经单独用粗体显示过的标题。
  *   渲染结果的第一行与它重复，这里直接跳过——悬停框的每一行高度都很宝贵。
  */
-function buildPreview(
-	candidate: BlockLookupResult,
+function buildPreviewFromRendered(
+	rendered: string,
 	config: HoverContentConfig,
 	displayedTitle: string,
 ): string {
-	const rendered = renderBlockTree(candidate.parsed, candidate.blockIndex, {
-		includeChildren: true,
-		hideProperties: config.hideProperties,
-		stripHeadingMarks: config.stripHeadingMarks,
-	});
-
 	const lines = rendered.split('\n');
 	if ((lines[0] ?? '').trim() === displayedTitle.trim()) {
 		lines.shift();
@@ -159,13 +167,6 @@ function buildPreview(
 	}
 	return [...lines.slice(0, config.hoverPreviewLines), '…'].join('\n');
 }
-
-/**
- * 取某个 UUID 在行内渲染时显示的标题文本。
- *
- * hover 用它来推算「替换文本的视觉宽度」，从而判断鼠标是否落在这段虚拟文字上。
- * 与 inlineRenderer 的显示规则必须保持一致，否则定位会错位。
- */
 export function getInlineTitle(
 	index: GraphIndex,
 	uuid: string,

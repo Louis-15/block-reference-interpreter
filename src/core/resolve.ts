@@ -12,7 +12,7 @@
  * 3. 末尾追加能保留原文里的 UUID，AI 可以据此建立「哪句对应哪个展开块」的对应关系。
  */
 
-import { renderBlockTree, measureSubtree, type RenderOptions } from './render';
+import { renderBlockTreeWithSize, type RenderOptions } from './render';
 import { t } from './i18n';
 import type { GraphIndex } from './graphIndex';
 import type { BlockLookupResult } from './graphIndex';
@@ -64,19 +64,29 @@ function renderCandidate(result: BlockLookupResult, options: ResolveOptions, hea
 		return `${heading}\n${t('(block data missing)')}`;
 	}
 
-	const size = measureSubtree(result.parsed, result.blockIndex);
+	// 尺寸与正文一次遍历拿到，避免对同一棵子树走两遍。
+	const { text, size } = renderBlockTreeWithSize(result.parsed, result.blockIndex, options);
 	const lines = [
 		heading,
 		t('Source: `{0}` lines {1}–{2}', shortenPath(result.location.path), block.startLine + 1, block.endLine + 1),
 		t('Size: {0} lines / {1} characters', size.lines, size.chars),
 		'',
-		renderBlockTree(result.parsed, result.blockIndex, options),
+		text,
 	];
 
 	return lines.join('\n');
 }
 
-/** 收集块范围内的引用（去重，保持出现顺序）。 */
+/**
+ * 收集块范围内的引用（去重，保持出现顺序）。
+ *
+ * 用二分定位起点，而不是每次都从文件头扫一遍。
+ *
+ * 为什么值得：`parsed.references` 由扫描器**逐行**产出，行号天然递增。
+ * 一篇有 M 处引用的笔记、展开 N 个块时，原来的「全扫 + 按行号过滤」是
+ * O(M×N)；改成二分后是 O(N·log M + 实际命中数)，两者在引用密集的笔记上
+ * 差一个数量级（50 处引用 / 50 个块：2500 次 → 约 50 次）。
+ */
 function collectReferencesWithin(
 	index: GraphIndex,
 	result: BlockLookupResult,
@@ -86,12 +96,29 @@ function collectReferencesWithin(
 		return [];
 	}
 
+	const references = result.parsed.references;
+
+	// 二分找到第一个 hit.line >= block.startLine 的下标。
+	let low = 0;
+	let high = references.length;
+	while (low < high) {
+		const mid = (low + high) >>> 1;
+		const hit = references[mid];
+		if (hit !== undefined && hit.line < block.startLine) {
+			low = mid + 1;
+		} else {
+			high = mid;
+		}
+	}
+
 	const collected: Array<{ uuid: string; line: number }> = [];
 	const seen = new Set<string>();
 
-	for (const hit of result.parsed.references) {
-		if (hit.line < block.startLine || hit.line > block.endLine) {
-			continue;
+	for (let index2 = low; index2 < references.length; index2++) {
+		const hit = references[index2];
+		if (!hit || hit.line > block.endLine) {
+			// 行号递增，越过块尾即可停。
+			break;
 		}
 		// 同一行内重复引用同一个块时只展开一次，避免输出爆炸。
 		const key = `${hit.uuid}@${hit.line}`;

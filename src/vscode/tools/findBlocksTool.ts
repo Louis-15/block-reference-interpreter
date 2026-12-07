@@ -11,10 +11,12 @@
 import * as vscode from 'vscode';
 
 import { searchBlocks } from '../../core/blockSearch';
-import type { GraphIndex } from '../../core/graphIndex';
+import { parseMarkdown } from '../../core/blockParser';
+import { GraphIndex } from '../../core/graphIndex';
 import { t } from '../../core/i18n';
+import { buildNoteOutline, outlineWasCollapsed, renderOutline } from '../../core/noteOutline';
 import { readConfig } from '../indexService';
-import { collectOpenMarkdownOverrides } from '../documentText';
+import { collectOpenMarkdownOverrides, readCurrentText } from '../documentText';
 import { normalizeFilePath, textResult, toDisplayPath } from './common';
 
 export interface FindBlocksInput {
@@ -22,7 +24,7 @@ export interface FindBlocksInput {
 	query?: string;
 	/** 只搜索指定文件；相对路径按图谱根解析。 */
 	filePath?: string;
-	/** 最多返回多少条，默认 10，最大 30。 */
+	/** 最多返回多少条，默认 10，最大 200。 */
 	limit?: number;
 	/** 是否搜索块正文（`ownLines`），默认只搜索块首行。 */
 	includeContent?: boolean;
@@ -30,6 +32,13 @@ export interface FindBlocksInput {
 	headingsOnly?: boolean;
 	/** 配合 `headingsOnly`：只保留某一层级（1 = `#`，2 = `##` …）。 */
 	headingLevel?: number;
+	/**
+	 * 输出成「笔记目录」：每节带行范围与本节引用数，可直接拿去按行精读。
+	 *
+	 * 与 `headingsOnly` 的区别：那个只列标题，这个额外给「这一节到哪结束、
+	 * 里面有几处块引用」，AI 因此能判断该不该深入，并直接拿到行范围。
+	 */
+	outline?: boolean;
 }
 
 export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput> {
@@ -50,6 +59,28 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 
 		const query = typeof options.input.query === 'string' ? options.input.query.trim() : '';
 		const headingsOnly = options.input.headingsOnly === true;
+		const graphRoot = this.getGraphRoot();
+
+		/**
+		 * 目录模式：必须指定 filePath。
+		 *
+		 * 放在关键词匹配之前——目录是「整篇的结构」，与查询词无关。
+		 * 若同时给了 query，仍然忽略它：AI 想知道的是「这篇有哪些节」，
+		 * 而不是「哪些节的标题里有这个词」（后者用普通搜索更合适）。
+		 */
+		if (options.input.outline === true) {
+			if (!options.input.filePath) {
+				return textResult(
+					t('outline mode needs a filePath: pass the note you want the outline of, for example `pages/some-note.md`.'),
+				);
+			}
+			return this.buildOutlineResult(
+				normalizeFilePath(options.input.filePath, graphRoot),
+				graphRoot,
+				options.input,
+			);
+		}
+
 		if (query.length === 0 && !options.input.filePath) {
 			return textResult(
 				t(
@@ -58,7 +89,6 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 			);
 		}
 
-		const graphRoot = this.getGraphRoot();
 		const targetPath = options.input.filePath
 			? normalizeFilePath(options.input.filePath, graphRoot)
 			: undefined;
@@ -163,9 +193,74 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 	): Promise<vscode.PreparedToolInvocation> {
 		return {
 			invocationMessage:
-				(options.input.query ?? '').trim().length === 0
-					? t('Listing blocks in {0}', options.input.filePath ?? '')
-					: t('Searching blocks for "{0}"', options.input.query ?? ''),
+				options.input.outline === true
+					? t('Listing the outline of {0}', options.input.filePath ?? '')
+					: (options.input.query ?? '').trim().length === 0
+						? t('Listing blocks in {0}', options.input.filePath ?? '')
+						: t('Searching blocks for "{0}"', options.input.query ?? ''),
 		};
+	}
+
+	/**
+	 * 生成「笔记目录」：每节带行范围与本节的块引用数。
+	 *
+	 * 为什么这条路径重要：整篇展开平均膨胀 2.5 倍，2 万字符预算下常常只能
+	 * 展开不到一半的引用。目录只有几百字符，却足以让 AI 定位到该读哪一节，
+	 * 再配合按行读只取那一段——这才是真正减少往返的方式。
+	 */
+	private async buildOutlineResult(
+		absolutePath: string,
+		graphRoot: string | undefined,
+		input: FindBlocksInput,
+	): Promise<vscode.LanguageModelToolResult> {
+		// 编辑器优先：用户可能刚改过还没保存，目录应当反映眼前的这一版。
+		const content = await readCurrentText(absolutePath);
+		if (content === undefined) {
+			return textResult(
+				t('Cannot read file: {0}', toDisplayPath(absolutePath, graphRoot)),
+			);
+		}
+
+		const parsed = parseMarkdown(absolutePath, content);
+		const outlineOptions = {
+			limit: input.limit ?? 200,
+			maxLevel:
+				typeof input.headingLevel === 'number' && input.headingLevel >= 1
+					? Math.min(Math.trunc(input.headingLevel), 6)
+					: undefined,
+		};
+		const entries = buildNoteOutline(parsed, outlineOptions);
+		const collapsed = outlineWasCollapsed(parsed, outlineOptions);
+
+		const displayPath = toDisplayPath(absolutePath, graphRoot);
+		const totalReferences = parsed.references.length;
+		const lines: string[] = [
+			t('Outline of {0}: {1} entries, {2} block references in total.', displayPath, entries.length, totalReferences),
+			'',
+		];
+
+		if (entries.length === 0) {
+			lines.push(t('This note has no headings and no blocks to list.'));
+			return textResult(lines.join('\n'));
+		}
+
+		// 格式说明必须写清楚：模型据此决定「要不要读、读哪一段」。
+		lines.push(
+			t(
+				'Format: `startLine–endLine  # level title  N references`. Pass the range to `#blockRef` (filePath + startLine + endLine) to read just that section.',
+			),
+		);
+		if (collapsed) {
+			// 不说明的话，模型会以为这篇笔记只有一二级标题。
+			lines.push(
+				t(
+					'This note has many headings, so only levels 1–2 are listed. To see deeper levels inside one section, call again with `headingLevel: 3` (or 4) and a narrower `filePath`-based search.',
+				),
+			);
+		}
+		lines.push('');
+		lines.push(renderOutline(entries));
+
+		return textResult(lines.join('\n'));
 	}
 }

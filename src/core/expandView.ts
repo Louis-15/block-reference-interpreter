@@ -14,7 +14,7 @@
  */
 
 import type { BlockLookupResult, GraphIndex } from './graphIndex';
-import { getBlockTitle, measureSubtree, renderBlockTree, stripHeadingMarks } from './render';
+import { getBlockTitle, renderBlockTreeWithSize, stripHeadingMarks } from './render';
 import type { RenderOptions } from './render';
 import { t } from './i18n';
 
@@ -241,8 +241,6 @@ function collectBlocks(
 		const blockNode = candidate.parsed.blocks[candidate.blockIndex];
 		const rawTitle = blockNode ? getBlockTitle(blockNode.ownLines[0] ?? '') : '';
 		const title = stripHeading ? stripHeadingMarks(rawTitle) : rawTitle;
-
-		const size = measureSubtree(candidate.parsed, candidate.blockIndex);
 		const lineRange = blockNode
 			? t('lines {0}–{1}', blockNode.startLine + 1, blockNode.endLine + 1)
 			: undefined;
@@ -258,9 +256,13 @@ function collectBlocks(
 			);
 		}
 
-		let rendered = toLines(
-			renderBlockTree(candidate.parsed, candidate.blockIndex, renderOptions),
+		// 尺寸与正文一次遍历拿到，避免对同一棵子树走两遍。
+		const { text: renderedText, size } = renderBlockTreeWithSize(
+			candidate.parsed,
+			candidate.blockIndex,
+			renderOptions,
 		);
+		let rendered = toLines(renderedText);
 
 		/*
 		 * 去掉首行：它是块自身标题，网页里已单独显示为标题，留着会重复一遍。

@@ -2,7 +2,7 @@
   "name": "block-reference-interpreter",
   "displayName": "%blockReferenceInterpreter.displayName%",
   "description": "%blockReferenceInterpreter.description%",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "publisher": "louis-15",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -59,6 +59,18 @@
               },
               "description": "%tineBlockRef_readBlock.blockIds.description%"
             },
+            "filePath": {
+              "type": "string",
+              "description": "%tineBlockRef_readBlock.filePath.description%"
+            },
+            "startLine": {
+              "type": "number",
+              "description": "%tineBlockRef_readBlock.startLine.description%"
+            },
+            "endLine": {
+              "type": "number",
+              "description": "%tineBlockRef_readBlock.endLine.description%"
+            },
             "includeChildren": {
               "type": "boolean",
               "description": "%tineBlockRef_readBlock.includeChildren.description%"
@@ -71,10 +83,7 @@
               "type": "number",
               "description": "%tineBlockRef_readBlock.maxDepth.description%"
             }
-          },
-          "required": [
-            "blockIds"
-          ]
+          }
         }
       },
       {
@@ -95,6 +104,7 @@
             "mode": {
               "type": "string",
               "enum": [
+                "summary",
                 "expand",
                 "list",
                 "both"
@@ -199,6 +209,10 @@
             "headingLevel": {
               "type": "number",
               "description": "%tineBlockRef_findBlocks.headingLevel.description%"
+            },
+            "outline": {
+              "type": "boolean",
+              "description": "%tineBlockRef_findBlocks.outline.description%"
             }
           }
         }

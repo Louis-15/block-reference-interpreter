@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { parseMarkdown } from '../core/blockParser';
-import { getBlockTitle, measureSubtree, renderBlockTree, stripHeadingMarks } from '../core/render';
+import { getBlockTitle, measureSubtree, renderBlockTree, renderBlockTreeWithSize, stripHeadingMarks } from '../core/render';
 
 const ID = '678bcfae-dea4-4cee-8c7f-ea71ff0b3c0b';
 
@@ -188,5 +188,33 @@ describe('measureSubtree', () => {
 		// 根块 3 行 + 子块 2 行 + 孙块 1 行 = 6
 		expect(size.lines).toBe(6);
 		expect(size.chars).toBeGreaterThan(0);
+	});
+});
+
+describe('renderBlockTreeWithSize', () => {
+	it('尺寸与 measureSubtree 完全一致（合并遍历不能改变数字）', () => {
+		const parsed = parseMarkdown('x.md', SAMPLE);
+
+		const { size } = renderBlockTreeWithSize(parsed, 0);
+		const measured = measureSubtree(parsed, 0);
+
+		expect(size).toEqual(measured);
+	});
+
+	it('compact 模式下尺寸仍统计完整块树，不随渲染省略而变化', () => {
+		const parsed = parseMarkdown('x.md', SAMPLE);
+
+		const full = renderBlockTreeWithSize(parsed, 0);
+		const compact = renderBlockTreeWithSize(parsed, 0, { compact: true });
+
+		// compact 只影响输出文本，不该影响「这个块有多大」。
+		expect(compact.size).toEqual(full.size);
+		expect(compact.text.length).toBeLessThan(full.text.length);
+	});
+
+	it('渲染文本与 renderBlockTree 逐字相同', () => {
+		const parsed = parseMarkdown('x.md', SAMPLE);
+
+		expect(renderBlockTreeWithSize(parsed, 0).text).toBe(renderBlockTree(parsed, 0));
 	});
 });

@@ -100,6 +100,19 @@ export function stripHeadingMarks(title: string): string {
 	return title.replace(/^#{1,6}[ \t]+/, '');
 }
 
+/**
+ * 渲染过程中的累计尺寸。
+ *
+ * 与 `measureSubtree` 统计的是**同一组数字**（原始行的行数与字符数），
+ * 区别只在于：这里是在渲染遍历时顺手累加，不用为同一个块再走一遍子树。
+ */
+export interface SubtreeSize {
+	/** 子树内原始行的总行数（含隐藏的属性行）。 */
+	lines: number;
+	/** 子树内原始行的总字符数（不含换行符）。 */
+	chars: number;
+}
+
 interface ResolvedRenderOptions {
 	includeChildren: boolean;
 	compact: boolean;
@@ -113,6 +126,7 @@ interface ResolvedRenderOptions {
  * 递归输出一个块。
  *
  * @param isRoot 根块去掉列表标记（它是标题），子块保留标记（它们是层级内容）
+ * @param size 若传入，则顺手累加子树尺寸，避免调用方再单独走一遍 `measureSubtree`
  */
 function emitBlock(
 	parsed: ParsedFile,
@@ -121,10 +135,20 @@ function emitBlock(
 	isRoot: boolean,
 	options: ResolvedRenderOptions,
 	out: string[],
+	size?: SubtreeSize,
 ): void {
 	const block = parsed.blocks[blockIndex];
 	if (!block) {
 		return;
+	}
+
+	// 尺寸统计与「渲染了多少」无关，它统计的是原始块树——
+	// 所以即使 compact 模式省略了续行，这里的行数/字符数仍然完整。
+	if (size) {
+		size.lines += block.ownLines.length;
+		for (const line of block.ownLines) {
+			size.chars += line.length;
+		}
 	}
 
 	const prefix = ' '.repeat(depth * options.indentUnit);
@@ -153,8 +177,47 @@ function emitBlock(
 	}
 
 	for (const childIndex of block.children) {
-		emitBlock(parsed, childIndex, depth + 1, false, options, out);
+		emitBlock(parsed, childIndex, depth + 1, false, options, out, size);
 	}
+}
+
+/** 把调用方传入的渲染选项补全成内部使用的形态。 */
+function resolveRenderOptions(options: RenderOptions): ResolvedRenderOptions {
+	return {
+		includeChildren: options.includeChildren ?? true,
+		compact: options.compact ?? false,
+		tabSize: options.tabSize ?? 4,
+		indentUnit: options.indentUnit ?? 2,
+		hidden: buildHiddenPropertySet(options.hideProperties ?? DEFAULT_HIDDEN_PROPERTIES),
+		stripHeadingMarks: options.stripHeadingMarks ?? false,
+	};
+}
+
+/**
+ * 渲染一个块的完整子树，同时返回它的尺寸。
+ *
+ * 为什么要合并：尺寸（行数 / 字符数）与渲染文本几乎总是一起被需要
+ * （`resolve.ts`、`hoverContent.ts`、`expandView.ts` 都是先 `measureSubtree`
+ * 再 `renderBlockTree`）。分开调用等于把同一棵子树遍历两遍，
+ * 对几百行的大块是纯粹的重复工作。
+ */
+export function renderBlockTreeWithSize(
+	parsed: ParsedFile,
+	blockIndex: number,
+	options: RenderOptions = {},
+): { text: string; size: SubtreeSize } {
+	const resolved = resolveRenderOptions(options);
+	const out: string[] = [];
+	const size: SubtreeSize = { lines: 0, chars: 0 };
+
+	emitBlock(parsed, blockIndex, 0, true, resolved, out, size);
+
+	// 去掉尾部空行，避免输出末尾拖一串空白。
+	while (out.length > 0 && (out[out.length - 1] ?? '').trim() === '') {
+		out.pop();
+	}
+
+	return { text: out.join('\n'), size };
 }
 
 /**
@@ -163,33 +226,19 @@ function emitBlock(
  * @returns 多行文本；块不存在时返回空字符串
  */
 export function renderBlockTree(parsed: ParsedFile, blockIndex: number, options: RenderOptions = {}): string {
-	const hidden = buildHiddenPropertySet(options.hideProperties ?? DEFAULT_HIDDEN_PROPERTIES);
-	const resolved: ResolvedRenderOptions = {
-		includeChildren: options.includeChildren ?? true,
-		compact: options.compact ?? false,
-		tabSize: options.tabSize ?? 4,
-		indentUnit: options.indentUnit ?? 2,
-		hidden,
-		stripHeadingMarks: options.stripHeadingMarks ?? false,
-	};
-
-	const out: string[] = [];
-	emitBlock(parsed, blockIndex, 0, true, resolved, out);
-
-	// 去掉尾部空行，避免输出末尾拖一串空白。
-	while (out.length > 0 && (out[out.length - 1] ?? '').trim() === '') {
-		out.pop();
-	}
-
-	return out.join('\n');
+	return renderBlockTreeWithSize(parsed, blockIndex, options).text;
 }
 
 /**
  * 计算块的子树规模（行数 / 字符数）。
  *
  * 用于在输出里标注「这次展开有多大」，让 AI 知道拿到的是摘要还是全文。
+ *
+ * 与 `renderBlockTreeWithSize` 的 `size` 统计同一组数字。
+ * 需要尺寸又需要渲染时优先用那个，可以省一次子树遍历；
+ * 只需要尺寸（不渲染）时才用本函数。
  */
-export function measureSubtree(parsed: ParsedFile, blockIndex: number): { lines: number; chars: number } {
+export function measureSubtree(parsed: ParsedFile, blockIndex: number): SubtreeSize {
 	let lines = 0;
 	let chars = 0;
 

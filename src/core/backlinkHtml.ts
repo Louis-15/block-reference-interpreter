@@ -62,7 +62,9 @@ body {
 	margin: 0;
 	padding: 16px 20px 40px;
 	font-family: var(--vscode-font-family);
-	font-size: var(--vscode-font-size);
+	/* 与编辑器正文同字号。webview 里 --vscode-font-size 是 UI 字号（约 13px），
+	   比编辑器小一档，会让面板读起来比正文局促。 */
+	font-size: var(--vscode-editor-font-size, var(--vscode-font-size));
 	color: var(--vscode-editor-foreground);
 	background: var(--vscode-editor-background);
 	line-height: 1.6;

@@ -13,53 +13,21 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 
 import { GraphIndex } from '../core/graphIndex';
+import { listGraphMarkdownFiles, type GraphFileEntry } from '../core/graphFiles';
 import { matchSimpleGlob } from '../core/globMatch';
-import { detectGraphRoot, nodePathProbe } from '../core/graphLocator';
-import { DEFAULT_HIDDEN_PROPERTIES } from '../core/hiddenProperties';
+import { PendingChangeQueue, type PendingChange } from '../core/pendingChanges';
+import { nodePathProbe } from '../core/graphLocator';
 import type { IndexStats } from '../core/types';
 import { t } from '../core/i18n';
+import { readConfig } from './config';
+import { DocumentDebouncer } from './documentDebouncer';
+import { detectGraphRootFromWorkspace, isUnderAnyWorkspaceFolder, resolveGraphRoot } from './graphRootResolver';
+import { replayPendingChanges } from './indexReplay';
+import { readDirectoryEntries, readFileText } from './workspaceFs';
 
-/**
- * 编辑器内容变化的防抖时长。
- *
- * 250ms 是「打字停顿时长」与「索引及时性」的折中：
- * 太短会在连续输入时反复解析同一文件，太长会让刚写完的引用迟迟查不到。
- * 单文件解析约 0.3ms，所以即使防抖触发多次也不构成性能问题。
- */
-const INDEX_DEBOUNCE_MS = 250;
-
-/** 配置读取小工具，集中处理默认值，避免各处散落 getConfiguration 调用。 */
-export function readConfig() {
-	const config = vscode.workspace.getConfiguration('tineBlockRef');
-	return {
-		graphRoot: config.get<string>('graphRoot', '').trim(),
-		include: config.get<string[]>('include', ['pages/**/*.md', 'journals/**/*.md']),
-		exclude: config.get<string[]>('exclude', [
-			'logseq/**',
-			'.tine-trash/**',
-			'**/bak/**',
-			'**/.recycle/**',
-			'**/node_modules/**',
-			'**/.git/**',
-		]),
-		maxDepth: config.get<number>('maxDepth', 3),
-		maxOutputChars: config.get<number>('maxOutputChars', 20000),
-		hoverPreviewLines: config.get<number>('hoverPreviewLines', 6),
-		hideProperties: config.get<string[]>('hideProperties', [...DEFAULT_HIDDEN_PROPERTIES]),
-		inlineRenderEnabled: config.get<boolean>('inlineRender.enabled', true),
-		inlineRenderMode: config.get<string>('inlineRender.mode', 'activeLine'),
-		enterSplitBlock: config.get<boolean>('enterSplitBlock', true),
-		inlineRenderMaxTitleLength: config.get<number>('inlineRender.maxTitleLength', 60),
-		inlineRenderShowMissing: config.get<boolean>('inlineRender.showMissing', true),
-		renderStripHeadingMarks: config.get<boolean>('render.stripHeadingMarks', true),
-		showIndexNotification: config.get<boolean>('showIndexNotification', true),
-		backlinkStyle: config.get<string>('backlinks.style', 'inline'),
-		backlinkPanelStyle: config.get<string>('backlinks.panel', 'html'),
-		backlinkSubtreeLines: config.get<number>('backlinks.subtreeLines', 0),
-		backlinkItemsPerPage: config.get<number>('backlinks.itemsPerPage', 20),
-		backlinkPathDepth: config.get<number>('backlinks.pathDepth', 3),
-	};
-}
+// 兼容既有调用方：这些符号曾定义在本文件，多处从这里导入。
+export { INDEX_DEBOUNCE_MS, readConfig } from './config';
+export { readDirectoryEntries, readFileText } from './workspaceFs';
 
 export class IndexService {
 	private readonly index = new GraphIndex();
@@ -72,14 +40,22 @@ export class IndexService {
 	/** 工作区/配置监听是否已挂上（避免 initialize 被多次调用时重复挂）。 */
 	private listenersAttached = false;
 	/**
-	 * 每个「未保存文档」的防抖定时器。
+	 * 每个「未保存文档」的防抖定时器现在由 `DocumentDebouncer` 管理。
 	 *
-	 * 按文档分桶是必要的：用户可能同时编辑两个笔记，
-	 * 共用一个定时器会让后一次编辑把前一次的更新取消掉。
+	 * 保留这个字段只是为了 dispose 时统一清理，避免重建/释放竞态。
 	 */
-	private readonly documentTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly debouncer: DocumentDebouncer;
 	/** 是否已释放，防止 dispose 之后定时器回调还在改索引。 */
 	private disposed = false;
+	/**
+	 * 全量重建期间发生的文件变更，重建结束后统一重放。
+	 *
+	 * 为什么必须排队：`rebuild` 会先 `clear()`、再并发读取（几百毫秒），
+	 * 最后按顺序提交。如果这期间 watcher 直接 `updateFile`，数据会先写进
+	 * 索引、随后又被重建的提交阶段重复登记一次——同一文件在 `byId` 里出现
+	 * 两次，表现为「重复 ID」误报，而且很难联想到是时序问题。
+	 */
+	private readonly pendingDuringRebuild = new PendingChangeQueue();
 
 	/**
 	 * 索引内容变化事件。
@@ -91,7 +67,18 @@ export class IndexService {
 	private readonly changeEmitter = new vscode.EventEmitter<void>();
 	readonly onDidChange = this.changeEmitter.event;
 
-	constructor(private readonly log: (message: string) => void) {}
+	constructor(private readonly log: (message: string) => void) {
+		this.debouncer = new DocumentDebouncer({
+			isRebuilding: () => this.indexing,
+			queueUpdate: (filePath, content) => this.queueChangeDuringRebuild(filePath, { kind: 'update', content }),
+			updateFile: (filePath, content) => this.index.updateFile(filePath, content),
+			updateFromDisk: (filePath) => this.reloadFromDiskIntoIndex(filePath),
+			removeFile: (filePath) => this.index.removeFile(filePath),
+			isIndexedFile: (filePath) => this.isIndexedFile(filePath),
+			onChanged: () => this.changeEmitter.fire(),
+			log: this.log,
+		});
+	}
 
 	/** 后台初始化：探测图谱根、全量建索引、挂监听器。失败只记日志不抛出。 */
 	initialize(): void {
@@ -130,56 +117,14 @@ export class IndexService {
 
 	/**
 	 * 解析图谱根：配置值优先，其次从工作区自动探测。
-	 *
-	 * 从 async 改成同步：探测本身只是几次 statSync，没有真正的异步工作，
-	 * 之前套 async 会让人误以为需要 await，反而容易在调用处漏写。
 	 */
 	private resolveGraphRoot(): string | undefined {
-		const configured = readConfig().graphRoot;
-		if (configured) {
-			// 配置了但目录不存在时明确告知，避免用户对着空索引干等。
-			if (!nodePathProbe.isDirectory(configured)) {
-				this.log(
-					t(
-						'[Warning] The configured graph directory does not exist: {0}\n' +
-							'          Run the "Select Tine Graph Directory" command to set it again.',
-						configured,
-					),
-				);
-			}
-			return configured;
-		}
-
-		return this.detectFromWorkspace();
+		return resolveGraphRoot(this.log);
 	}
 
-	/**
-	 * 从当前工作区自动探测图谱根目录。
-	 *
-	 * 探测顺序（先精确后兜底）：
-	 * 1. 当前编辑器所在文件向上找 —— 用户正在看的笔记属于哪个图谱，就用哪个；
-	 * 2. 逐个工作区文件夹向上找 —— 覆盖「刚打开文件夹、还没打开任何文件」的情况。
-	 *
-	 * 优先第 1 条的原因：同时打开多个笔记库时，用户意图通常是「我正在编辑的这个」，
-	 * 而不是「文件夹列表里的第一个」。
-	 */
+	/** 从当前工作区自动探测图谱根目录。 */
 	private detectFromWorkspace(): string | undefined {
-		const active = vscode.window.activeTextEditor?.document.uri;
-		if (active && active.scheme === 'file') {
-			const fromActive = detectGraphRoot(active.fsPath, nodePathProbe);
-			if (fromActive) {
-				return fromActive;
-			}
-		}
-
-		for (const folder of vscode.workspace.workspaceFolders ?? []) {
-			const detected = detectGraphRoot(folder.uri.fsPath, nodePathProbe);
-			if (detected) {
-				return detected;
-			}
-		}
-
-		return undefined;
+		return detectGraphRootFromWorkspace();
 	}
 
 	/**
@@ -212,12 +157,7 @@ export class IndexService {
 	/**
 	 * 监听编辑器里的内容变化（含**未保存**）。
 	 *
-	 * 为什么必须单独挂这一层：
-	 * FileSystemWatcher 只监听磁盘。用户在编辑器里新增一个带 `id::` 的块、
-	 * 或新增一个 `((uuid))` 引用，只要还没保存，磁盘没变、watcher 不触发，
-	 * 索引里就没有这个块 —— 表现为「刚写的引用一悬停就显示未找到」。
-	 *
-	 * 加上这层后：改一个字（防抖 250ms）索引就跟上，不需要先保存。
+	 * 具体的防抖与回滚逻辑在 `DocumentDebouncer`：这里只负责挂事件。
 	 */
 	private attachDocumentListeners(): void {
 		this.disposables.push(
@@ -226,99 +166,18 @@ export class IndexService {
 				if (event.contentChanges.length === 0) {
 					return;
 				}
-				if (!this.shouldTrackDocument(event.document)) {
+				if (!this.debouncer.shouldTrack(event.document)) {
 					return;
 				}
-				this.scheduleDocumentUpdate(event.document);
+				this.debouncer.schedule(event.document);
 			}),
 			vscode.workspace.onDidCloseTextDocument((document) => {
 				if (document.uri.scheme !== 'file') {
 					return;
 				}
-				void this.revertDocumentToDisk(document);
+				void this.debouncer.revertToDisk(document);
 			}),
 		);
-	}
-
-	/** 判断某个文档是否应由内存内容驱动索引。 */
-	private shouldTrackDocument(document: vscode.TextDocument): boolean {
-		// 排除只读虚拟文档（展开全文用的 tine-blockref: 方案）与其他非文件协议。
-		if (document.uri.scheme !== 'file') {
-			return false;
-		}
-		if (!document.uri.fsPath.toLowerCase().endsWith('.md')) {
-			return false;
-		}
-		return this.isIndexedFile(document.uri.fsPath);
-	}
-
-	/** 防抖后把某个文档的内存内容写进索引。 */
-	private scheduleDocumentUpdate(document: vscode.TextDocument): void {
-		const key = document.uri.toString();
-		const existing = this.documentTimers.get(key);
-		if (existing) {
-			clearTimeout(existing);
-		}
-
-		const timer = setTimeout(() => {
-			this.documentTimers.delete(key);
-			if (this.disposed) {
-				return;
-			}
-			try {
-				this.index.updateFile(document.uri.fsPath, document.getText());
-				this.changeEmitter.fire();
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				this.log(t('[Error] Failed to update the index for the unsaved document {0}: {1}', document.uri.fsPath, message));
-			}
-		}, INDEX_DEBOUNCE_MS);
-
-		this.documentTimers.set(key, timer);
-	}
-
-	/**
-	 * 文档关闭后用磁盘内容覆盖索引。
-	 *
-	 * 场景：用户在编辑器里加了一个块，然后关掉不保存（或撤销）。
-	 * 若不回滚，索引里会残留一个磁盘上不存在的块，
-	 * 表现为「这个块明明能搜到，但文件里没有」。
-	 */
-	private async revertDocumentToDisk(closed: vscode.TextDocument): Promise<void> {
-		if (this.disposed || !this.graphRoot) {
-			return;
-		}
-
-		const filePath = closed.uri.fsPath;
-
-		// 关掉文档时必须取消挂起的防抖回调：
-		// 否则它会在回滚之后才执行，用内存里的旧文本把磁盘版本重新覆盖回去。
-		const pending = this.documentTimers.get(closed.uri.toString());
-		if (pending) {
-			clearTimeout(pending);
-			this.documentTimers.delete(closed.uri.toString());
-		}
-
-		// 分屏时同一文件可能有另一个编辑器还开着，此时内存内容仍然有效，不能回滚。
-		const stillOpen = vscode.workspace.textDocuments.some(
-			(other) => other !== closed && other.uri.scheme === 'file' && other.uri.fsPath === filePath,
-		);
-		if (stillOpen) {
-			return;
-		}
-
-		if (!this.isIndexedFile(filePath)) {
-			return;
-		}
-
-		try {
-			const content = await readFileText(filePath);
-			this.index.updateFile(filePath, content);
-		} catch {
-			// 文件已被删除：交给 watcher 的 onDidDelete 处理即可。
-			this.index.removeFile(filePath);
-		}
-		this.changeEmitter.fire();
 	}
 
 	/** 打开 / 关闭文件夹后的处理。 */
@@ -400,14 +259,7 @@ export class IndexService {
 
 	/** 判断某路径是否位于当前任一个工作区文件夹之内。 */
 	private isUnderAnyWorkspaceFolder(target: string): boolean {
-		for (const folder of vscode.workspace.workspaceFolders ?? []) {
-			const relative = path.relative(folder.uri.fsPath, target);
-			// 不以 .. 开头即为「在其内部或就是它本身」。
-			if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
-				return true;
-			}
-		}
-		return false;
+		return isUnderAnyWorkspaceFolder(target);
 	}
 
 	/**
@@ -496,17 +348,17 @@ export class IndexService {
 		}
 
 		this.indexing = true;
-		const startedAt = Date.now();
 		try {
 			const listStartedAt = Date.now();
 			const files = await this.listMarkdownFiles(this.graphRoot);
-			// 单独计时：图谱很大、或图谱根不在工作区内时，文件枚举本身也可能是瓶颈。
-			// total 里包含这部分，只有拆出来才能判断该不该优化 findFiles。
+			// 枚举耗时单独统计并回填给 GraphIndex：`elapsedMs` 必须代表
+			// 用户实际等待的时间（枚举 + 读取 + 解析），否则通知里的秒数会偏小。
 			const listMs = Date.now() - listStartedAt;
+			const filePaths = files.map((file) => file.absolutePath);
 
 			// 一个文件都没找到，几乎一定是路径配错了，而不是"笔记库恰好为空"。
 			// 不提示的话，用户只会看到工具报「未找到块」，完全不知道是索引没建起来。
-			if (files.length === 0) {
+			if (filePaths.length === 0) {
 				this.log(
 					t(
 						'[Warning] No Markdown files matched under the graph root: {0}\n' +
@@ -516,7 +368,11 @@ export class IndexService {
 				);
 			}
 
-			const stats = await this.index.rebuild(files, (filePath) => readFileText(filePath));
+			const stats = await this.index.rebuild(
+				filePaths,
+				(filePath) => readFileText(filePath),
+				{ listMs },
+			);
 			this.log(
 				t(
 					'[Index] Done: {0} files / {1} blocks / {2} with ID / {3} references / {4} duplicate IDs / list {5}ms / read {6}ms / parse {7}ms / total {8}ms',
@@ -525,22 +381,59 @@ export class IndexService {
 					stats.idBlockCount,
 					stats.referenceCount,
 					stats.duplicateIdCount,
-					listMs,
+					Math.round(stats.listMs),
 					Math.round(stats.readMs),
 					Math.round(stats.parseMs),
-					Date.now() - startedAt,
+					Math.round(stats.elapsedMs),
 				),
 			);
 			this.changeEmitter.fire();
 
 			if (options.notify !== false) {
-				this.notifyIndexReady(stats, files.length);
+				this.notifyIndexReady(stats, filePaths.length);
 			}
 
 			return stats;
 		} finally {
 			this.indexing = false;
+			this.replayPendingChanges();
 		}
+	}
+
+	/**
+	 * 重建期间发生的变更先记下来，重建完成后按顺序重放。
+	 */
+	queueChangeDuringRebuild(path: string, change: PendingChange): void {
+		this.pendingDuringRebuild.set(path, change);
+	}
+
+	/** 重放重建期间累积的变更。 */
+	private replayPendingChanges(): void {
+		// 释放后不再写索引：否则 dispose 的清理会被随后的重放覆盖。
+		if (this.disposed) {
+			this.pendingDuringRebuild.clear();
+			return;
+		}
+		replayPendingChanges({
+			index: this.index,
+			queue: this.pendingDuringRebuild,
+			reloadFromDisk: (filePath) => this.reloadFromDiskIntoIndex(filePath),
+			onChanged: () => this.changeEmitter.fire(),
+			log: this.log,
+			formatError: (filePath, message) =>
+				t('[Error] Failed to replay an index change for {0}: {1}', filePath, message),
+		});
+	}
+
+	/** 从磁盘重读单个文件并更新索引（重建期间排队的变更用）。 */
+	private async reloadFromDiskIntoIndex(filePath: string): Promise<void> {
+		try {
+			const content = await readFileText(filePath);
+			this.index.updateFile(filePath, content);
+		} catch {
+			this.index.removeFile(filePath);
+		}
+		this.changeEmitter.fire();
 	}
 
 	/**
@@ -567,6 +460,7 @@ export class IndexService {
 			return;
 		}
 
+		// elapsedMs 现在包含枚举耗时，通知里的秒数就是用户真实等待的时间。
 		const seconds = (stats.elapsedMs / 1000).toFixed(1);
 		void vscode.window.showInformationMessage(
 			t(
@@ -586,26 +480,22 @@ export class IndexService {
 		}
 	}
 
-	/** 列出参与索引的 Markdown 文件（绝对路径）。 */
-	private async listMarkdownFiles(root: string): Promise<string[]> {
+	/**
+	 * 列出参与索引的 Markdown 文件。
+	 *
+	 * 走 `listGraphMarkdownFiles` 直接递归 pages/ 与 journals/，
+	 * 不再调用 `workspace.findFiles`：后者要唤醒文件搜索服务，
+	 * 实测冷启动 0.5–0.9 秒，比读取和解析加起来还贵。
+	 *
+	 * 兼容性：远程工作区（SSH / WSL / Codespaces）同样走这里的 `workspace.fs`，
+	 * 只是逐个目录读取；目录数远小于文件数，开销可以接受。
+	 */
+	private async listMarkdownFiles(root: string): Promise<GraphFileEntry[]> {
 		const config = readConfig();
-		const rootUri = vscode.Uri.file(root);
-		const files: string[] = [];
-
-		for (const pattern of config.include) {
-			const uris = await vscode.workspace.findFiles(
-				new vscode.RelativePattern(rootUri, pattern),
-				// 排除模式同样相对图谱根，避免把 logseq/ 回收站扫进来。
-				config.exclude.length > 0 ? `{${config.exclude.join(',')}}` : undefined,
-				20000,
-			);
-			for (const uri of uris) {
-				files.push(uri.fsPath);
-			}
-		}
-
-		// 去重：多个 include 模式可能命中同一文件。
-		return [...new Set(files)];
+		return listGraphMarkdownFiles(
+			{ root, include: config.include, exclude: config.exclude },
+			(directory) => readDirectoryEntries(directory),
+		);
 	}
 
 	/** 挂文件监听，做增量更新。 */
@@ -620,6 +510,11 @@ export class IndexService {
 
 		const update = async (uri: vscode.Uri): Promise<void> => {
 			if (!this.isIndexedFile(uri.fsPath)) {
+				return;
+			}
+			// 重建期间排队：读取期间改索引会被随后的提交阶段二次登记。
+			if (this.indexing) {
+				this.queueChangeDuringRebuild(uri.fsPath, { kind: 'update' });
 				return;
 			}
 			try {
@@ -655,6 +550,10 @@ export class IndexService {
 		watcher.onDidCreate((uri) => void update(uri));
 		watcher.onDidDelete((uri) => {
 			if (this.isIndexedFile(uri.fsPath)) {
+				if (this.indexing) {
+					this.queueChangeDuringRebuild(uri.fsPath, { kind: 'delete' });
+					return;
+				}
 				this.index.removeFile(uri.fsPath);
 				this.changeEmitter.fire();
 			}
@@ -697,10 +596,8 @@ export class IndexService {
 		this.disposed = true;
 
 		// 先清定时器：否则清理完索引之后，挂起的回调还会往里写数据。
-		for (const timer of this.documentTimers.values()) {
-			clearTimeout(timer);
-		}
-		this.documentTimers.clear();
+		this.debouncer.dispose();
+		this.pendingDuringRebuild.clear();
 
 		this.disposeWatcher();
 		this.changeEmitter.dispose();
@@ -709,10 +606,4 @@ export class IndexService {
 		}
 		this.disposables.length = 0;
 	}
-}
-
-/** 读取文件为 UTF-8 文本。 */
-export async function readFileText(filePath: string): Promise<string> {
-	const data = await vscode.workspace.fs.readFile(vscode.Uri.file(filePath));
-	return new TextDecoder('utf-8').decode(data);
 }

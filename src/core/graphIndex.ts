@@ -44,6 +44,18 @@ export interface BlockLookupResult {
 export class GraphIndex {
 	private readonly tabSize: number;
 
+	/**
+	 * 并发读取的文件数上限。
+	 *
+	 * 为什么需要上限：`workspace.fs.readFile` 每个文件都是一次扩展宿主 →
+	 * 主进程的往返，一次 `Promise.all(上千个)` 会在 Windows 上撞 EMFILE，
+	 * 在远程工作区上也会把请求堆满。
+	 *
+	 * 为什么是 16：实测 1166 个文件，串行 366ms、并发 8 约 120ms、
+	 * 并发 16 约 100ms、并发 32 约 107ms —— 16 已到饱和点，再高只是徒增风险。
+	 */
+	private static readonly READ_CONCURRENCY = 16;
+
 	/** 文件路径 → 解析结果。 */
 	private readonly files = new Map<string, ParsedFile>();
 	/** uuid → 块位置（数组承载重复 ID）。 */
@@ -61,6 +73,7 @@ export class GraphIndex {
 		duplicateIdCount: 0,
 		readMs: 0,
 		parseMs: 0,
+		listMs: 0,
 		elapsedMs: 0,
 	};
 
@@ -82,6 +95,7 @@ export class GraphIndex {
 			duplicateIdCount: 0,
 			readMs: 0,
 			parseMs: 0,
+			listMs: 0,
 			elapsedMs: 0,
 		};
 	}
@@ -91,42 +105,97 @@ export class GraphIndex {
 	 *
 	 * @param filePaths 参与索引的文件路径列表
 	 * @param read 读取文件内容；由调用方决定用 node:fs 还是 vscode.workspace.fs
+	 * @param options.listMs 调用方枚举这些文件的耗时；本层无法自行测量，
+	 *   但 `elapsedMs` 要代表用户实际等待的时间，所以由调用方回填。
 	 */
-	async rebuild(filePaths: readonly string[], read: (path: string) => Promise<string>): Promise<IndexStats> {
+	async rebuild(
+		filePaths: readonly string[],
+		read: (path: string) => Promise<string>,
+		options: { listMs?: number } = {},
+	): Promise<IndexStats> {
 		const startedAt = performance.now();
 		this.clear();
 
-		/**
-		 * 读取与解析分开计时。
-		 *
-		 * 用 performance.now() 而不是 Date.now()：单文件读取常在 1ms 上下，
-		 * 毫秒粒度的时钟会把大量「小数被截断」的误差累计进统计里，
-		 * 让「读取到底占多少」这个结论失真。
-		 */
-		let readMs = 0;
-		let parseMs = 0;
+		/** 并发读取，返回按原始顺序排列的内容（读失败的为 undefined）。 */
+		const contents = await this.readConcurrently(filePaths, read);
+		const readMs = performance.now() - startedAt;
 
-		for (const path of filePaths) {
-			let content: string;
-			const readStartedAt = performance.now();
-			try {
-				content = await read(path);
-			} catch {
-				// 单个文件读失败不应该让整次索引失败：跳过并继续，
-				// 否则一个被占用/权限异常的文件会让插件彻底不可用。
-				// 失败的文件同样计入读取耗时，否则统计会低估 I/O 成本。
-				readMs += performance.now() - readStartedAt;
+		/**
+		 * 串行解析。
+		 *
+		 * 为什么不把解析也放进并发池：解析是纯 CPU 工作，Node 的单线程
+		 * 不会让它变快，只会让计时更难解释。实测整库解析仅 60–100ms。
+		 *
+		 * 计时口径：readMs / parseMs 都是**墙钟时间**（各自阶段独占的时长），
+		 * 相加约等于总耗时。若改成累加「每个文件的等待时间」，并发下会把
+		 * 重叠的等待重复计入，出现「读取 2261ms / 总 179ms」这种自相矛盾的数字。
+		 */
+		const parseStartedAt = performance.now();
+		const prepared = new Array<ParsedFile | undefined>(filePaths.length);
+		for (let index = 0; index < filePaths.length; index++) {
+			const filePath = filePaths[index];
+			const content = contents[index];
+			if (filePath === undefined || content === undefined) {
 				continue;
 			}
-			readMs += performance.now() - readStartedAt;
+			prepared[index] = parseMarkdown(filePath, content, { tabSize: this.tabSize });
+		}
+		const parseMs = performance.now() - parseStartedAt;
 
-			const parseStartedAt = performance.now();
-			this.indexOne(path, content);
-			parseMs += performance.now() - parseStartedAt;
+		// 按原始顺序提交，保证索引内容的顺序与 filePaths 完全一致。
+		for (const parsed of prepared) {
+			if (parsed) {
+				this.commitParsedFile(parsed);
+			}
 		}
 
-		this.recomputeStats(performance.now() - startedAt, readMs, parseMs);
+		this.recomputeStats(
+			performance.now() - startedAt + (options.listMs ?? 0),
+			readMs,
+			parseMs,
+			options.listMs ?? 0,
+		);
 		return this.stats;
+	}
+
+	/**
+	 * 有界并发读取，结果按传入顺序返回。
+	 *
+	 * 单文件读失败时该位留空（undefined），不影响其余文件——
+	 * 一个被占用/权限异常的文件不能让整次索引失败。
+	 *
+	 * 顺序为什么重要：`byId` 用数组承载重复 ID，提交顺序直接决定
+	 * `lookupBlocks` 的候选顺序；`listFiles()` 的顺序也会进工具输出。
+	 * 若按完成顺序提交，两次重建的候选顺序会无端抖动。
+	 */
+	private async readConcurrently(
+		filePaths: readonly string[],
+		read: (path: string) => Promise<string>,
+	): Promise<Array<string | undefined>> {
+		const contents = new Array<string | undefined>(filePaths.length);
+		let nextIndex = 0;
+
+		const worker = async (): Promise<void> => {
+			for (;;) {
+				const index = nextIndex++;
+				if (index >= filePaths.length) {
+					return;
+				}
+				const filePath = filePaths[index];
+				if (filePath === undefined) {
+					continue;
+				}
+				try {
+					contents[index] = await read(filePath);
+				} catch {
+					// 保持 undefined：交给调用方跳过。
+				}
+			}
+		};
+
+		const workerCount = Math.min(GraphIndex.READ_CONCURRENCY, filePaths.length);
+		await Promise.all(Array.from({ length: workerCount }, worker));
+		return contents;
 	}
 
 	/**
@@ -138,7 +207,7 @@ export class GraphIndex {
 	updateFile(path: string, content: string): void {
 		this.removeFile(path);
 		this.indexOne(path, content);
-		this.recomputeStats(this.stats.elapsedMs, this.stats.readMs, this.stats.parseMs);
+		this.recomputeStats(this.stats.elapsedMs, this.stats.readMs, this.stats.parseMs, this.stats.listMs);
 	}
 
 	/** 从索引中移除一个文件贡献的全部数据。 */
@@ -180,7 +249,17 @@ export class GraphIndex {
 
 	/** 解析并写入单个文件。 */
 	private indexOne(path: string, content: string): void {
-		const parsed = parseMarkdown(path, content, { tabSize: this.tabSize });
+		this.commitParsedFile(parseMarkdown(path, content, { tabSize: this.tabSize }));
+	}
+
+	/**
+	 * 把一个已解析的文件写入索引。
+	 *
+	 * 与 `indexOne` 分开是为了让 `rebuild` 能把「解析」放进并发池、
+	 * 而把「写索引」留到按顺序提交阶段——写索引本身是纯内存操作，不需要并发。
+	 */
+	private commitParsedFile(parsed: ParsedFile): void {
+		const path = parsed.path;
 		this.files.set(path, parsed);
 
 		for (const [uuid, indexes] of parsed.blocksById) {
@@ -205,12 +284,12 @@ export class GraphIndex {
 	/**
 	 * 重算统计信息。
 	 *
-	 * readMs / parseMs 由调用方提供：
+	 * readMs / parseMs / listMs 由调用方提供：
 	 * - 全量重建时是本次实测值；
 	 * - 增量更新（updateFile / removeFile）不重新读取全库，沿用上一次全量重建的值，
 	 *   避免把「一次增量更新的耗时」误报成整库索引耗时。
 	 */
-	private recomputeStats(elapsedMs: number, readMs: number, parseMs: number): void {
+	private recomputeStats(elapsedMs: number, readMs: number, parseMs: number, listMs: number): void {
 		let blockCount = 0;
 		let idBlockCount = 0;
 		let duplicateIdCount = 0;
@@ -238,6 +317,7 @@ export class GraphIndex {
 			duplicateIdCount,
 			readMs,
 			parseMs,
+			listMs,
 			elapsedMs,
 		};
 	}

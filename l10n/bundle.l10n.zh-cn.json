@@ -110,6 +110,7 @@
   "Block Reference Interpreter: no notes found in the graph directory ({0}). Please check the graph directory setting.": "块引用解读工具：图谱目录里没有找到笔记（{0}）。请检查图谱目录设置。",
   "Block reference index built: {0} files / {1} blocks with ID / {2} references ({3}s)": "块引用索引已建立：{0} 个文件 / {1} 个带 ID 块 / {2} 处引用（{3}s）",
   "[Error] Failed to update the index for the unsaved document {0}: {1}": "[错误] 更新未保存文档索引失败 {0}：{1}",
+  "[Error] Failed to replay an index change for {0}: {1}": "[错误] 重放索引变更失败 {0}：{1}",
   "[Error] Failed to switch the graph directory: {0}": "[错误] 切换图谱目录失败：{0}",
   "[Error] Incremental update failed for {0}: {1}": "[错误] 增量更新失败 {0}：{1}",
 

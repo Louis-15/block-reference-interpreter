@@ -59,6 +59,8 @@ VS Code 宿主。往 core 里塞 `vscode` 依赖会一次性摧毁这个能力�
 | 多图谱路径、归属判定与同名消歧 | `core/multiGraph.ts` |
 | 多图谱文件路由与选择器消歧 | `core/graphFileRouter.ts` |
 | 多图谱编排、全局监听与串行化同步 | `vscode/graphRegistry.ts` |
+| 跨笔记标签、目录树与概念桥梁检索（纯 core） | `core/pageTags.ts` + `core/outlineListTree.ts` + `core/tagLint.ts` + `core/noteSignals.ts` + `core/noteLinks.ts` + `core/mocIndex.ts` + `core/mocScoring.ts` + `core/noteSearchTypes.ts` + `core/noteSearchScoring.ts` + `core/noteSearchMoc.ts` + `core/noteSearch.ts` + `core/noteSearchRender.ts` |
+| 配置树读取与跨笔记检索工具适配 | `vscode/assistantFiles.ts` + `vscode/tools/tagListTool.ts` + `vscode/tools/noteFindTool.ts` |
 | 重建期间的变更排队 | `core/pendingChanges.ts` + `vscode/indexReplay.ts` |
 | 编辑器防抖与关闭回滚 | `vscode/documentDebouncer.ts` |
 | 文件枚举规则 | `core/graphFiles.ts` |
@@ -286,8 +288,8 @@ watcher 或编辑器防抖直接 `updateFile`，数据会先写进索引、随�
 
 **工具名有两套。** `registerTool` 用 `tineBlockRef_readBlock` 这类内部名，
 模型与用户看到的是 `blockRef` / `blockNote` / `blockBacklinks` / `blockNewId` /
-`blockFind` / `blockLink` / `blockMakeRef` / `blockCheck`。写指令、写文档、
-让 AI 引用时用后者，前者只在源码里出现。除 `blockNewId` 外的 7 个工具均支持可选参数
+`blockFind` / `blockLink` / `blockMakeRef` / `blockCheck` / `tagList` / `noteFind`。写指令、写文档、
+让 AI 引用时用后者，前者只在源码里出现。除 `blockNewId` 外的 9 个工具均支持可选参数
 `graphRoot`（接受图谱根路径或唯一图谱名，用于在多图谱工作区限定范围或消歧同名相对路径）。
 
 **块引用前面必须有空白，这是 Tine / Logseq 的原生规则。** 只识别「行首」或「空白之后」的 `((uuid))` 与 `{{embed`，`参考：((uuid))` 这种紧贴前文的写法在

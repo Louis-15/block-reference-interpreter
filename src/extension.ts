@@ -39,6 +39,8 @@ import { FindBlocksTool } from './vscode/tools/findBlocksTool';
 import { MakeRefTool } from './vscode/tools/makeRefTool';
 import { LinkTool } from './vscode/tools/linkTool';
 import { NewIdTool } from './vscode/tools/newIdTool';
+import { TagListTool } from './vscode/tools/tagListTool';
+import { NoteFindTool } from './vscode/tools/noteFindTool';
 
 /** 输出通道名由 t() 提供，跟随 `tineBlockRef.language` 设置。 */
 
@@ -354,10 +356,12 @@ function registerLanguageModelTools(
 			vscode.lm.registerTool('tineBlockRef_makeRef', new MakeRefTool(registry)),
 			vscode.lm.registerTool('tineBlockRef_link', new LinkTool(registry)),
 			vscode.lm.registerTool('tineBlockRef_checkRefs', new CheckRefsTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_tagList', new TagListTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_noteFind', new NoteFindTool(registry)),
 		);
 		log(
 			t(
-				'[Tools] Registered 8 AI tools: readBlock / readNote / findBacklinks / newId / findBlocks / makeRef / link / checkRefs',
+				'[Tools] Registered 10 AI tools: readBlock / readNote / findBacklinks / newId / findBlocks / makeRef / link / checkRefs / tagList / noteFind',
 			),
 		);
 	} catch (error) {

@@ -399,6 +399,90 @@
             "filePath"
           ]
         }
+      },
+      {
+        "name": "tineBlockRef_tagList",
+        "displayName": "%tineBlockRef_tagList.displayName%",
+        "userDescription": "%tineBlockRef_tagList.userDescription%",
+        "modelDescription": "%tineBlockRef_tagList.modelDescription%",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "tagList",
+        "icon": "$(tag)",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_tagList.graphRoot.description%"
+            },
+            "includeIssues": {
+              "type": "boolean",
+              "description": "%tineBlockRef_tagList.includeIssues.description%"
+            },
+            "limit": {
+              "type": "number",
+              "description": "%tineBlockRef_tagList.limit.description%"
+            }
+          }
+        }
+      },
+      {
+        "name": "tineBlockRef_noteFind",
+        "displayName": "%tineBlockRef_noteFind.displayName%",
+        "userDescription": "%tineBlockRef_noteFind.userDescription%",
+        "modelDescription": "%tineBlockRef_noteFind.modelDescription%",
+        "canBeReferencedInPrompt": true,
+        "toolReferenceName": "noteFind",
+        "icon": "$(search)",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "%tineBlockRef_noteFind.query.description%"
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "%tineBlockRef_noteFind.tags.description%"
+            },
+            "tagMode": {
+              "type": "string",
+              "enum": ["all", "any"],
+              "description": "%tineBlockRef_noteFind.tagMode.description%"
+            },
+            "includeChildren": {
+              "type": "boolean",
+              "description": "%tineBlockRef_noteFind.includeChildren.description%"
+            },
+            "relatedTo": {
+              "type": "string",
+              "description": "%tineBlockRef_noteFind.relatedTo.description%"
+            },
+            "inMoc": {
+              "type": "string",
+              "description": "%tineBlockRef_noteFind.inMoc.description%"
+            },
+            "maxMocDepth": {
+              "type": "number",
+              "description": "%tineBlockRef_noteFind.maxMocDepth.description%"
+            },
+            "includeContent": {
+              "type": "boolean",
+              "description": "%tineBlockRef_noteFind.includeContent.description%"
+            },
+            "limit": {
+              "type": "number",
+              "description": "%tineBlockRef_noteFind.limit.description%"
+            },
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_noteFind.graphRoot.description%"
+            }
+          }
+        }
       }
     ],
     "commands": [
@@ -531,6 +615,7 @@
           "default": [
             "logseq/**",
             ".tine-trash/**",
+            "outline-assistant/**",
             "**/bak/**",
             "**/.recycle/**",
             "**/node_modules/**",

@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+
+import { parseMarkdown } from '../core/blockParser';
+import { GraphIndex } from '../core/graphIndex';
+import {
+	buildGraphLinkSnapshot,
+	cleanBreadcrumbText,
+	getFileNoteSignals,
+	isAssistantConfigPath,
+	resolvePageSelector,
+} from '../core/noteLinks';
+
+describe('noteLinks 信号提取、概念桥梁与快照组装', () => {
+	it('跳过围栏、行内代码、高亮伪链接与纯锚点，并截断别名与小节', () => {
+		const parsed = parseMarkdown(
+			'd:/vault/pages/test.md',
+			[
+				'tags:: 人设标签',
+				'- 正常 [[傲娇|傲娇别名]] （反差）',
+				'- 小节 [[事业线#第一章]]',
+				'- 高亮 [[$red]]==重点== 与 [[_green]]',
+				'- 锚点 [[#本地标题]]',
+				'- 行内代码 `[[不应提取]]`',
+				'- ```md',
+				'  [[围栏里也不提取]]',
+				'  ```',
+				'- 未建页 [[挑逗、撩拨]] （概念桥）',
+			].join('\n'),
+		);
+
+		const signals = getFileNoteSignals(parsed);
+		expect(signals.wikiLinks.map((l) => l.targetName)).toEqual([
+			'傲娇',
+			'事业线',
+			'挑逗、撩拨',
+		]);
+		expect(signals.wikiLinks[0]?.note).toBe('反差');
+		expect(signals.wikiLinks[2]?.note).toBe('概念桥');
+		expect(cleanBreadcrumbText('[[$red]]==重点== 与 [[傲娇|傲娇人设]] ((66c73a56-ddda-44d2-80dd-009e44406fd4))')).toBe(
+			'重点 与 傲娇人设',
+		);
+	});
+
+	it('识别占位页、Tine 系统页与 outline-assistant/ 配置目录硬排除', () => {
+		const emptyParsed = parseMarkdown('d:/vault/pages/empty.md', 'tags:: A\n-\n  -\n');
+		expect(getFileNoteSignals(emptyParsed).isPlaceholder).toBe(true);
+
+		const sysParsed = parseMarkdown('d:/vault/pages/Favorites.md', 'tine/favorites:: true\n- [[傲娇]]\n');
+		expect(getFileNoteSignals(sysParsed).isSystemPage).toBe(true);
+
+		expect(isAssistantConfigPath('D:/vault/outline-assistant/tag-tree.md', 'd:/vault')).toBe(true);
+		expect(isAssistantConfigPath('d:/vault/OUTLINE-ASSISTANT/moc-tree.md', 'd:/vault')).toBe(true);
+		expect(isAssistantConfigPath('d:/vault/pages/normal.md', 'd:/vault')).toBe(false);
+	});
+
+	it('支持 ___ 与 / 双向解析、概念桥梁反链映射、overrides 图谱过滤与大小写去重', async () => {
+		const index = new GraphIndex();
+		const files = new Map<string, string>([
+			['d:\\vault\\pages\\社会规则___制度.md', 'title:: 社会规则/制度\n- 引用 [[挑逗、撩拨]]\n'],
+			['d:\\vault\\pages\\A.md', '- 引用 [[社会规则/制度]] 与 [[挑逗、撩拨]]\n'],
+			['d:\\vault\\outline-assistant\\tag-tree.md', '- 误混入\n'],
+		]);
+		await index.rebuild([...files.keys()], async (fp) => files.get(fp) ?? '');
+
+		const overrides = new Map([
+			['D:\\vault\\pages\\A.md', parseMarkdown('D:\\vault\\pages\\A.md', '- 未保存 [[挑逗、撩拨]]\n')],
+			['D:\\other\\pages\\X.md', parseMarkdown('D:\\other\\pages\\X.md', '- 串库\n')],
+		]);
+
+		const snap = buildGraphLinkSnapshot(
+			'd:\\vault',
+			index,
+			overrides,
+			(fp) => fp.toLowerCase().startsWith('d:\\vault\\'),
+		);
+
+		expect(snap.pagesByKey.size).toBe(2);
+		expect(resolvePageSelector(snap, '社会规则/制度')?.pageName).toBe('社会规则/制度');
+		expect(resolvePageSelector(snap, '社会规则___制度')?.pageName).toBe('社会规则/制度');
+		expect(snap.ghostConceptInLinks.get('挑逗、撩拨')?.size).toBe(2);
+	});
+});

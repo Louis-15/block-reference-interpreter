@@ -1,0 +1,271 @@
+/**
+ * 单文件笔记信号提取与 `WeakMap` 懒缓存（零 `vscode` 依赖）。
+ *
+ * 独立自 `noteLinks.ts`：单文件层负责解析 `tags::`、`title::`、有效 `[[页面链接]]`、
+ * 占位页与 Tine 系统页判定以及面包屑清洗；图谱层（`noteLinks.ts`）只负责快照组装与页面路由。
+ */
+
+import * as path from 'node:path';
+
+import { isBlankLine, parseSourceBlockLine } from './blockLine';
+import { getOpeningFenceState, isClosingFence, skipInlineCodeSpan, type MarkdownFenceState } from './fence';
+import { normalizePropertyKey } from './hiddenProperties';
+import { isPathWithinRoot } from './multiGraph';
+import { parsePageTags } from './pageTags';
+import { getPageTitle } from './pageTitle';
+import { stripReferenceMarks } from './refText';
+import type { ParsedFile } from './types';
+
+/** 图谱配置目录名（全小写无点号，硬编码排除出笔记索引与检索）。 */
+export const ASSISTANT_DIR_NAME = 'outline-assistant';
+
+/** 单条 `[[页面链接]]` 命中记录。 */
+export interface WikiLinkOccurrence {
+	/** 归一化前的目标页名（已截去 `|别名` / `#小节` 后缀）。 */
+	targetName: string;
+	/** 用于映射与对比的归一化键（`___` → `/`、小写）。 */
+	targetKey: string;
+	/** 0-based 原始行号。 */
+	line: number;
+	/** 所属块下标；块外为 -1。 */
+	blockIndex: number;
+	/** 同行跟在链接后的简短行内备注（若存在）。 */
+	note?: string;
+}
+
+/** 单份 `ParsedFile` 的懒缓存信号。 */
+export interface FileNoteSignals {
+	/** 页面前言区 `tags::`。 */
+	tags: string[];
+	/** 页面前言区 `title::`（若有）。 */
+	title?: string;
+	/** 有效 `[[页面链接]]`（已跳过代码围栏、行内代码、`$color`/`_color` 高亮与 `#锚点`）。 */
+	wikiLinks: WikiLinkOccurrence[];
+	/** 正文中引用的全部块 UUID（小写去重）。 */
+	refUuids: Set<string>;
+	/** 是否为空白或仅含空 `-` 行的占位页。 */
+	isPlaceholder: boolean;
+	/** 是否为 Tine 系统页（如 `tine/favorites:: true`、`tine.tag-table:: true`）。 */
+	isSystemPage: boolean;
+	/** 去除了后缀的文件短名（已把 `___` 还原为 `/`）。 */
+	fileStem: string;
+}
+
+/** 单文件 `WeakMap` 缓存：文件更新生成新 `ParsedFile` 时自动失效回收。 */
+const signalCache = new WeakMap<ParsedFile, FileNoteSignals>();
+
+/** 判断路径是否落在 `<graphRoot>/outline-assistant/` 下（大小写无关硬编码排除）。 */
+export function isAssistantConfigPath(filePath: string, graphRoot?: string): boolean {
+	if (graphRoot) {
+		if (!isPathWithinRoot(filePath, graphRoot)) {
+			return false;
+		}
+		const rel = path.relative(graphRoot, filePath).replace(/\\/g, '/').toLowerCase();
+		return rel === ASSISTANT_DIR_NAME || rel.startsWith(`${ASSISTANT_DIR_NAME}/`);
+	}
+	const normalized = filePath.replace(/\\/g, '/').toLowerCase();
+	return normalized.includes(`/${ASSISTANT_DIR_NAME}/`) || normalized.startsWith(`${ASSISTANT_DIR_NAME}/`);
+}
+
+/** 归一化页面名键：兼容 Tine `___` ↔ `/` 编码与 ASCII 大小写。 */
+export function normalizePageKey(name: string): string {
+	return name.trim().replace(/___/g, '/').replace(/\\/g, '/').toLowerCase();
+}
+
+/** 从文件名提取短名（去掉 `.md` 并将 `___` 还原为 `/`）。 */
+export function extractFileStem(filePath: string): string {
+	const base = path.basename(filePath);
+	const withoutExt = base.toLowerCase().endsWith('.md') ? base.slice(0, -3) : base;
+	return withoutExt.replace(/___/g, '/');
+}
+
+/** 清洗面包屑与路径文本：剥离高亮标记、块引用外壳与 `[[ ]]` 链接外壳。 */
+export function cleanBreadcrumbText(text: string): string {
+	return stripReferenceMarks(text)
+		// 先剥高亮颜色前缀（如 `[[$red]]==文字==` → `文字`）。
+		.replace(/\[\[\s*[$_][A-Za-z0-9_-]+\s*\]\]\s*==([\s\S]*?)==/g, '$1')
+		.replace(/\[\[\s*[$_][A-Za-z0-9_-]+\s*\]\]/g, '')
+		// `[[页面|别名]]` 取别名，`[[页面#小节]]` 取页名，`[[页面]]` 取页名。
+		.replace(/\[\[([^[\]]+)\]\]/g, (_, inner: string) => {
+			const pipeIdx = inner.indexOf('|');
+			if (pipeIdx >= 0) {
+				return inner.slice(pipeIdx + 1).trim();
+			}
+			const hashIdx = inner.indexOf('#');
+			return (hashIdx >= 0 ? inner.slice(0, hashIdx) : inner).trim();
+		})
+		.replace(/==([^=]+)==/g, '$1')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+/** 从 `[[...]]` 内部文本提取目标页名；高亮伪链接或纯锚点返回 undefined。 */
+function parseWikiTarget(rawInner: string): string | undefined {
+	let target = rawInner.trim();
+	if (!target || target.startsWith('$') || target.startsWith('_') || target.startsWith('#')) {
+		return undefined;
+	}
+	const pipeIdx = target.indexOf('|');
+	if (pipeIdx >= 0) {
+		target = target.slice(0, pipeIdx).trim();
+	}
+	const hashIdx = target.indexOf('#');
+	if (hashIdx >= 0) {
+		target = target.slice(0, hashIdx).trim();
+	}
+	if (!target || target.startsWith('$') || target.startsWith('_')) {
+		return undefined;
+	}
+	return target;
+}
+
+/** 提取紧邻 `[[目标]]` 后面的简短行内备注（如 `（谍战）` 或 `— 说明`）。 */
+function extractInlineNote(line: string, afterIndex: number): string | undefined {
+	const rest = line.slice(afterIndex).trim();
+	if (!rest) {
+		return undefined;
+	}
+	const parenMatch = /^[（(]([^）)]+)[）)]/.exec(rest);
+	if (parenMatch && parenMatch[1]) {
+		return parenMatch[1].trim();
+	}
+	if (rest.startsWith('[[') || rest.startsWith('((')) {
+		return undefined;
+	}
+	const cleaned = cleanBreadcrumbText(rest.replace(/^[:：—–-]+\s*/, ''));
+	return cleaned && cleaned.length <= 60 ? cleaned : undefined;
+}
+
+/** 判定前言区是否声明了 Tine 系统页属性（按 `normalizePropertyKey` 归一化比较）。 */
+function detectSystemPage(pageProperties: readonly string[]): boolean {
+	for (const line of pageProperties) {
+		const idx = line.indexOf('::');
+		if (idx <= 0) {
+			continue;
+		}
+		const key = normalizePropertyKey(line.slice(0, idx));
+		const value = line.slice(idx + 2).trim().toLowerCase();
+		if ((key === 'tine/favorites' || key === 'tine.tag-table') && value === 'true') {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** 判定文件是否为占位页（完全空白，或去掉前言区属性后仅剩空 `-` 行）。 */
+function detectPlaceholder(parsed: ParsedFile): boolean {
+	if (parsed.blocks.length === 0) {
+		return true;
+	}
+	for (const block of parsed.blocks) {
+		const firstLine = block.ownLines[0] ?? '';
+		const info = parseSourceBlockLine(firstLine);
+		if (info) {
+			if (info.content.trim().length > 0) {
+				return false;
+			}
+		} else if (!isBlankLine(firstLine)) {
+			return false;
+		}
+		for (let i = 1; i < block.ownLines.length; i++) {
+			if (!isBlankLine(block.ownLines[i] ?? '')) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/** 预计算每行所属的块下标（O(lines)）。 */
+function buildLineToBlockIndex(parsed: ParsedFile): number[] {
+	const map = new Array<number>(parsed.lines.length).fill(-1);
+	for (let i = 0; i < parsed.blocks.length; i++) {
+		const block = parsed.blocks[i];
+		if (!block) {
+			continue;
+		}
+		for (let offset = 0; offset < block.ownLines.length; offset++) {
+			const lineNum = block.startLine + offset;
+			if (lineNum >= 0 && lineNum < map.length) {
+				map[lineNum] = i;
+			}
+		}
+	}
+	return map;
+}
+
+/** 提取并缓存单份 `ParsedFile` 的笔记信号。 */
+export function getFileNoteSignals(parsed: ParsedFile): FileNoteSignals {
+	const cached = signalCache.get(parsed);
+	if (cached) {
+		return cached;
+	}
+
+	const wikiLinks: WikiLinkOccurrence[] = [];
+	const lineToBlock = buildLineToBlockIndex(parsed);
+	let fence: MarkdownFenceState | null = null;
+
+	for (let lineNum = 0; lineNum < parsed.lines.length; lineNum++) {
+		const line = parsed.lines[lineNum] ?? '';
+		if (fence) {
+			if (isClosingFence(line, fence)) {
+				fence = null;
+			}
+			continue;
+		}
+		const opening = getOpeningFenceState(line);
+		if (opening) {
+			fence = opening;
+			continue;
+		}
+
+		// 逐字符扫描以正确跳过行内代码跨度，并提取 `[[...]]`。
+		let pos = 0;
+		while (pos < line.length) {
+			if (line[pos] === '`') {
+				pos = skipInlineCodeSpan(line, pos);
+				continue;
+			}
+			if (line[pos] === '[' && line[pos + 1] === '[') {
+				const closeIdx = line.indexOf(']]', pos + 2);
+				if (closeIdx === -1) {
+					break;
+				}
+				const inner = line.slice(pos + 2, closeIdx);
+				if (!inner.includes('[')) {
+					const targetName = parseWikiTarget(inner);
+					if (targetName) {
+						wikiLinks.push({
+							targetName,
+							targetKey: normalizePageKey(targetName),
+							line: lineNum,
+							blockIndex: lineToBlock[lineNum] ?? -1,
+							note: extractInlineNote(line, closeIdx + 2),
+						});
+					}
+				}
+				pos = closeIdx + 2;
+				continue;
+			}
+			pos += 1;
+		}
+	}
+
+	const refUuids = new Set<string>();
+	for (const ref of parsed.references) {
+		refUuids.add(ref.uuid.toLowerCase());
+	}
+
+	const signals: FileNoteSignals = {
+		tags: parsePageTags(parsed),
+		title: getPageTitle(parsed),
+		wikiLinks,
+		refUuids,
+		isPlaceholder: detectPlaceholder(parsed),
+		isSystemPage: detectSystemPage(parsed.pageProperties),
+		fileStem: extractFileStem(parsed.path),
+	};
+
+	signalCache.set(parsed, signals);
+	return signals;
+}

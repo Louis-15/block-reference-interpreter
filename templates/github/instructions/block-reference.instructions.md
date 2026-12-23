@@ -286,4 +286,22 @@ Format: `startLine–endLine  # level title  N references`. Pass the range to `#
 3. **严禁跨图谱创建 `((uuid))` 引用**：Tine / Logseq 原生不支持跨图谱块引用，写入会产生死链；`#blockLink` 会自动拒绝跨图谱目标，`#blockNote` / `#blockCheck` / `#blockRef` 也会只按所属图谱解析并额外提示「该 UUID 位于另一图谱」。
 4. **不要把跨图谱的提示误当成本库有效引用**：工具提示某 UUID 存在于另一图谱时，应如实告知用户它不会在当前笔记库中渲染。
 
+## 八、跨笔记检索（3 步漏斗）
 
+需要在整个笔记库里找相关笔记、摸清标签与目录结构时，优先用新增的两个只读工具，不要用终端全库 grep 或盲扫：
+
+```text
+① 发现相关笔记 / 看全库地图（1 次调用）
+   - 看标签大纲 + 总入口与已登记目录页大纲（可选 includeIssues: true 体检） → #tagList
+   - 按目录骨架或目录树内分层查 → #noteFind { inMoc, query? }
+   - 从某篇笔记找互链 / 跨页块引用 / 同节兄弟 / 共享标签 / 共享概念桥  → #noteFind { relatedTo, inMoc?, tags?, query? }
+   - 按标签交集 / 关键词 / 未建页概念桥梁反链查 → #noteFind { tags?, tagMode?, query? }
+② 查看目标笔记目录（1 次调用）
+   - #blockFind { filePath, outline: true }
+③ 定点精读并展开块引用（1 次调用）
+   - #blockRef { filePath, startLine, endLine }
+```
+
+- **中文多词查询请用空格拆分短词**（如 `"情绪 反差"` 而非 `"情绪反差"`），默认 AND 且同区共现优先；0 命中时工具会自动列出部分词兜底候选。
+- `tags` 严格只查页面前言区 `tags::`，`inMoc` 严格只查 `outline-assistant/moc-tree.md` 登记过的白名单目录页，两者边界分离；同传时取交集。
+- 未建页的 `[[概念]]` 是**概念桥梁**，可直接传给 `#noteFind` 的 `relatedTo` 反查引用它的全部笔记。

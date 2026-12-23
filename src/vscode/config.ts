@@ -35,6 +35,7 @@ export function readConfig() {
 		exclude: config.get<string[]>('exclude', [
 			'logseq/**',
 			'.tine-trash/**',
+			'outline-assistant/**',
 			'**/bak/**',
 			'**/.recycle/**',
 			'**/node_modules/**',

@@ -110,7 +110,7 @@ export function detectGraphRoot(
 /** 判断某个文件是否位于图谱的 `pages/` 或 `journals/` 下。 */
 export function isGraphContentFile(filePath: string, graphRoot: string): boolean {
 	const relative = path.relative(graphRoot, filePath).replace(/\\/g, '/');
-	if (relative.startsWith('..')) {
+	if (relative.startsWith('..') || path.isAbsolute(relative)) {
 		return false;
 	}
 	return relative.startsWith('pages/') || relative.startsWith('journals/');

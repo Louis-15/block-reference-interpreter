@@ -97,7 +97,8 @@ export class BacklinkInlayProvider implements vscode.InlayHintsProvider, vscode.
 			 * 只设 hint 级 tooltip，**不要**再给 label part 设 tooltip。
 			 * 两处都设会让悬停框把同一段文字显示两遍（实测踩过）。
 			 */
-			hint.tooltip = buildAnchorTooltip(anchor);
+			const graphRoot = this.deps.getGraphForFile(document.uri.fsPath)?.root;
+			hint.tooltip = buildAnchorTooltip(anchor, graphRoot);
 
 			hints.push(hint);
 		}

@@ -23,7 +23,8 @@ import { OPEN_BACKLINK_AT_COMMAND, SHOW_BACKLINKS_PANEL_COMMAND } from './vscode
 import { BacklinkInlayProvider } from './vscode/backlinkInlay';
 import { BacklinkLensProvider } from './vscode/backlinkLens';
 import { BlockReferenceHoverProvider } from './vscode/hoverProvider';
-import { IndexService, readConfig } from './vscode/indexService';
+import { GraphRegistry } from './vscode/graphRegistry';
+import { readConfig } from './vscode/indexService';
 import { BlockReferenceInlineRenderer, describeInlineRenderer } from './vscode/inlineRenderer';
 import { registerEnterBehavior } from './vscode/enterBehavior';
 import { ReadOnlyContentProvider, VIRTUAL_SCHEME } from './vscode/readOnlyContent';
@@ -52,9 +53,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		output.appendLine(message);
 	};
 
-	const indexService = new IndexService(log);
+	const registry = new GraphRegistry(log);
 	context.subscriptions.push(output);
-	context.subscriptions.push({ dispose: () => indexService.dispose() });
+	context.subscriptions.push({ dispose: () => registry.dispose() });
 
 	// 只读虚拟文档：展开内容用它显示，关标签页时不会问「是否保存」。
 	const contentProvider = new ReadOnlyContentProvider();
@@ -80,23 +81,26 @@ export function activate(context: vscode.ExtensionContext): void {
 	);
 
 	const deps: CommandDeps = {
-		getIndex: () => indexService.getIndex(),
-		ensureReady: () => indexService.ensureReady(),
-		getGraphRoot: () => indexService.getGraphRoot(),
+		getForFile: (filePath) => registry.getForFile(filePath),
+		getByRoot: (graphRoot) => registry.getByRoot(graphRoot),
+		getAll: () => registry.getAll(),
+		getActive: (preferredFilePath) => registry.getActive(preferredFilePath),
+		formatDisplayPath: (absolutePath, graphRoot) => registry.formatDisplayPath(absolutePath, graphRoot),
+		ensureReady: () => registry.ensureReady(),
 		log,
 		contentProvider,
 	};
 
-	registerCommands(context, indexService, deps, output);
+	registerCommands(context, registry, deps, output);
 	registerHover(context, deps);
-	registerInlineRenderer(context, indexService, deps, log);
-	registerBacklinkMarkers(context, indexService, deps, log);
-	registerLanguageModelTools(context, indexService, log);
+	registerInlineRenderer(context, registry, deps, log);
+	registerBacklinkMarkers(context, registry, deps, log);
+	registerLanguageModelTools(context, registry, log);
 
-	// 回车拆块 + Shift+Enter 块内换行：让编辑手感对齐 Tine / Logseq。
+	// 回车拆块 + Shift+Enter 块内换行：所有已打开图谱均生效。
 	context.subscriptions.push(
 		registerEnterBehavior({
-			isIndexedFile: (filePath) => indexService.isIndexedFile(filePath),
+			isIndexedFile: (filePath) => registry.isIndexedFile(filePath),
 			log,
 		}),
 	);
@@ -126,7 +130,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	);
 
 	// 后台初始化：不阻塞激活，用到索引的功能会自己 await。
-	indexService.initialize();
+	registry.initialize();
 }
 
 /**
@@ -137,7 +141,7 @@ export function activate(context: vscode.ExtensionContext): void {
  */
 function registerCommands(
 	context: vscode.ExtensionContext,
-	indexService: IndexService,
+	registry: GraphRegistry,
 	deps: CommandDeps,
 	output: vscode.OutputChannel,
 ): void {
@@ -148,18 +152,30 @@ function registerCommands(
 	register('blockReferenceInterpreter.expandCurrentNote', () => expandCurrentNote(deps));
 	register('blockReferenceInterpreter.expandBlockAtCursor', () => expandBlockAtCursor(deps));
 
-	// hover 里的链接会带一个 UUID 参数，因此这里必须原样透传。
-	register('blockReferenceInterpreter.expandBlockById', (uuid) =>
-		expandBlockById(deps, typeof uuid === 'string' ? uuid : undefined),
+	// hover 里的链接会带 [uuid, graphRoot?]，向后兼容旧单参数调用。
+	register('blockReferenceInterpreter.expandBlockById', (uuid, graphRoot) =>
+		expandBlockById(
+			deps,
+			typeof uuid === 'string' ? uuid : undefined,
+			typeof graphRoot === 'string' ? graphRoot : undefined,
+		),
 	);
-	register('blockReferenceInterpreter.showBacklinks', (uuid) =>
-		showBacklinks(deps, typeof uuid === 'string' ? uuid : undefined),
+	register('blockReferenceInterpreter.showBacklinks', (uuid, graphRoot) =>
+		showBacklinks(
+			deps,
+			typeof uuid === 'string' ? uuid : undefined,
+			typeof graphRoot === 'string' ? graphRoot : undefined,
+		),
 	);
 	register('blockReferenceInterpreter.showBacklinksAtCursor', () => showBacklinksAtCursor(deps));
 
-	// CodeLens / 行尾徽章与手动命令共用同一个面板入口。
-	register(SHOW_BACKLINKS_PANEL_COMMAND, (uuid) =>
-		showBacklinksPanel(deps, typeof uuid === 'string' ? uuid : undefined),
+	// CodeLens / 行尾徽章与手动命令共用同一个面板入口，可选透传第二参数 graphRoot。
+	register(SHOW_BACKLINKS_PANEL_COMMAND, (uuid, graphRoot) =>
+		showBacklinksPanel(
+			deps,
+			typeof uuid === 'string' ? uuid : undefined,
+			typeof graphRoot === 'string' ? graphRoot : undefined,
+		),
 	);
 
 	// 悬停列表里点页面名时调用：直接跳到引用那一行。
@@ -171,26 +187,25 @@ function registerCommands(
 	);
 
 	register('blockReferenceInterpreter.rebuildIndex', async () => {
-		// 完成提示统一由 indexService 的右下角通知负责，这里只显示进度，避免弹两次。
+		// 完成提示统一由 GraphRegistry 的汇总通知负责，这里只显示进度，避免弹两次。
 		await vscode.window.withProgress(
 			{ location: vscode.ProgressLocation.Window, title: t('Block Reference Interpreter: rebuilding the index') },
-			() => indexService.rebuild({ notify: true }),
+			() => registry.rebuildAll({ notify: true }),
 		);
 	});
 
 	// 人工复制块引用：与 Tine 的「复制块引用」一致，必要时补 id:: 并保存。
 	const refDeps: BlockRefDeps = {
-		getIndex: () => indexService.getIndex(),
-		isIndexedFile: (filePath) => indexService.isIndexedFile(filePath),
-		ensureReady: () => indexService.ensureReady(),
+		getAllGraphs: () => registry.getAll(),
+		isIndexedFile: (filePath) => registry.isIndexedFile(filePath),
+		ensureReady: () => registry.ensureReady(),
 		log: (message) => output.appendLine(message),
 	};
 	register('blockReferenceInterpreter.copyBlockReference', () => copyBlockReferenceCommand(refDeps));
 	register('blockReferenceInterpreter.copyBlockEmbed', () => copyBlockEmbedCommand(refDeps));
 
 	register('blockReferenceInterpreter.selectGraphRoot', async () => {
-		// switchTo → rebuild 会自动弹出索引结果提示；用户取消选择时 switchTo 不会被调用，也就不会误报。
-		await indexService.selectGraphRoot();
+		await registry.selectGraphRoot();
 	});
 
 	register('blockReferenceInterpreter.showLog', () => output.show(true));
@@ -199,9 +214,9 @@ function registerCommands(
 /** 注册悬停预览（显示块 + 子块）。 */
 function registerHover(context: vscode.ExtensionContext, deps: CommandDeps): void {
 	const provider = new BlockReferenceHoverProvider(
-		deps.getIndex,
+		deps.getForFile,
 		deps.ensureReady,
-		deps.getGraphRoot,
+		deps.formatDisplayPath,
 		deps.log,
 	);
 
@@ -220,16 +235,15 @@ function registerHover(context: vscode.ExtensionContext, deps: CommandDeps): voi
 /** 注册行内渲染：把 ((uuid)) 显示成目标块标题。 */
 function registerInlineRenderer(
 	context: vscode.ExtensionContext,
-	indexService: IndexService,
+	registry: GraphRegistry,
 	deps: CommandDeps,
 	log: (message: string) => void,
 ): void {
 	const renderer = new BlockReferenceInlineRenderer(
-		deps.getIndex,
+		deps.getForFile,
 		deps.ensureReady,
-		deps.getGraphRoot,
 		log,
-		indexService.onDidChange,
+		registry.onDidChange,
 	);
 	context.subscriptions.push(renderer);
 
@@ -254,14 +268,14 @@ function registerInlineRenderer(
  */
 function registerBacklinkMarkers(
 	context: vscode.ExtensionContext,
-	indexService: IndexService,
+	registry: GraphRegistry,
 	deps: CommandDeps,
 	log: (message: string) => void,
 ): void {
 	const anchorDeps = {
-		getIndex: deps.getIndex,
+		getGraphForFile: deps.getForFile,
 		ensureReady: deps.ensureReady,
-		isIndexedFile: (filePath: string) => indexService.isIndexedFile(filePath),
+		isIndexedFile: (filePath: string) => registry.isIndexedFile(filePath),
 		log,
 	};
 
@@ -279,9 +293,8 @@ function registerBacklinkMarkers(
 		lens.refresh();
 	};
 
-	// 索引变了必须主动刷新：引用来自**别的文件**，当前文档版本号不变，
-	// 不刷新的话用户刚在别处加了一条引用，这边还是旧数字。
-	context.subscriptions.push(indexService.onDidChange(refreshAll));
+	// 索引变了必须主动刷新：引用来自**别的文件**，当前文档版本号不变。
+	context.subscriptions.push(registry.onDidChange(refreshAll));
 
 	context.subscriptions.push(
 		vscode.workspace.onDidChangeConfiguration((event) => {
@@ -319,7 +332,7 @@ function registerBacklinkMarkers(
  */
 function registerLanguageModelTools(
 	context: vscode.ExtensionContext,
-	indexService: IndexService,
+	registry: GraphRegistry,
 	log: (message: string) => void,
 ): void {
 	if (!vscode.lm || typeof vscode.lm.registerTool !== 'function') {
@@ -331,35 +344,16 @@ function registerLanguageModelTools(
 		return;
 	}
 
-	const getIndex = () => indexService.getIndex();
-	const ensureReady = () => indexService.ensureReady();
-	const getGraphRoot = () => indexService.getGraphRoot();
-
 	try {
 		context.subscriptions.push(
-			vscode.lm.registerTool('tineBlockRef_readBlock', new ReadBlockTool(getIndex, ensureReady, getGraphRoot)),
-			vscode.lm.registerTool('tineBlockRef_readNote', new ReadNoteTool(getIndex, ensureReady, getGraphRoot)),
-			vscode.lm.registerTool(
-				'tineBlockRef_findBacklinks',
-				new FindBacklinksTool(getIndex, ensureReady, getGraphRoot),
-			),
-			vscode.lm.registerTool('tineBlockRef_newId', new NewIdTool(getIndex, ensureReady)),
-			vscode.lm.registerTool(
-				'tineBlockRef_findBlocks',
-				new FindBlocksTool(getIndex, ensureReady, getGraphRoot),
-			),
-			vscode.lm.registerTool(
-				'tineBlockRef_makeRef',
-				new MakeRefTool(getIndex, ensureReady, getGraphRoot),
-			),
-			vscode.lm.registerTool(
-				'tineBlockRef_link',
-				new LinkTool(getIndex, ensureReady, getGraphRoot),
-			),
-			vscode.lm.registerTool(
-				'tineBlockRef_checkRefs',
-				new CheckRefsTool(getIndex, ensureReady, getGraphRoot),
-			),
+			vscode.lm.registerTool('tineBlockRef_readBlock', new ReadBlockTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_readNote', new ReadNoteTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_findBacklinks', new FindBacklinksTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_newId', new NewIdTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_findBlocks', new FindBlocksTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_makeRef', new MakeRefTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_link', new LinkTool(registry)),
+			vscode.lm.registerTool('tineBlockRef_checkRefs', new CheckRefsTool(registry)),
 		);
 		log(
 			t(

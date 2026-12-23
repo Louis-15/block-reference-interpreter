@@ -14,19 +14,19 @@ import * as vscode from 'vscode';
 
 import { findDeepestBlockAtLine, parseMarkdown } from '../core/blockParser';
 import { formatBlockRef } from '../core/blockIdentity';
-import type { GraphIndex } from '../core/graphIndex';
 import { t } from '../core/i18n';
 import { buildIdInsertionPlan } from '../core/idInsertion';
 import { describeIdInsertionReject } from './blockRefMessages';
-import { collectOpenMarkdownOverrides, collectTakenUuids } from './documentText';
+import { collectOpenMarkdownOverrides, collectTakenUuidsAcrossGraphs } from './documentText';
+import type { GraphHandle } from './graphRegistry';
 
 /** 引用形态。 */
 export type BlockRefKind = 'inline' | 'embed';
 
 /** 人工命令依赖。 */
 export interface BlockRefDeps {
-	getIndex: () => GraphIndex;
-	/** 文件是否在 include 范围内、且不在 exclude 范围内。 */
+	getAllGraphs: () => GraphHandle[];
+	/** 文件是否在所属图谱的 include 范围内、且不在 exclude 范围内。 */
 	isIndexedFile: (filePath: string) => boolean;
 	ensureReady: () => Promise<void>;
 	log: (message: string) => void;
@@ -119,11 +119,14 @@ export async function copyBlockReference(deps: BlockRefDeps, kind: BlockRefKind)
 	}
 
 	const eol: '\n' | '\r\n' = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
-	const taken = collectTakenUuids(deps.getIndex(), {
-		current: parsed,
-		currentPath: document.uri.fsPath,
-		overrides: collectOpenMarkdownOverrides(),
-	});
+	const taken = collectTakenUuidsAcrossGraphs(
+		deps.getAllGraphs().map((handle) => handle.index),
+		{
+			current: parsed,
+			currentPath: document.uri.fsPath,
+			overrides: collectOpenMarkdownOverrides(),
+		},
+	);
 
 	const plan = buildIdInsertionPlan(parsed, blockIndex, {
 		isUuidTaken: (uuid) => taken.has(uuid),

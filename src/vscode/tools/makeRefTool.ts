@@ -12,18 +12,20 @@ import * as vscode from 'vscode';
 
 import { findDeepestBlockAtLine, parseMarkdown } from '../../core/blockParser';
 import { formatBlockRef } from '../../core/blockIdentity';
-import type { GraphIndex } from '../../core/graphIndex';
 import { t } from '../../core/i18n';
 import { buildIdInsertionPlan } from '../../core/idInsertion';
 import { buildInsertionDiff } from '../../core/idInsertionPatch';
 import { getBlockTitle } from '../../core/render';
 import { describeIdInsertionReject } from '../blockRefMessages';
-import { collectOpenMarkdownOverrides, collectTakenUuids, readCurrentText } from '../documentText';
-import { normalizeFilePath, textResult, toDisplayPath } from './common';
+import { collectOpenMarkdownOverrides, collectTakenUuidsAcrossGraphs, readCurrentText } from '../documentText';
+import type { GraphRegistry } from '../graphRegistry';
+import { textResult } from './common';
 
 export interface MakeRefInput {
-	/** 笔记文件路径；相对路径按图谱根解析。 */
+	/** 笔记文件路径；相对路径按已加载图谱解析。 */
 	filePath: string;
+	/** 可选：限定在指定图谱根目录（或唯一图谱名）内解析同名相对路径。 */
+	graphRoot?: string;
 	/** 1-based 行号；块内任意行都可以，工具会取包含该行的最深块。 */
 	line: number;
 	/** 目标块首行文本（去掉 `- ` 后的标题，或原始首行），用于校验目标未变。 */
@@ -33,17 +35,13 @@ export interface MakeRefInput {
 }
 
 export class MakeRefTool implements vscode.LanguageModelTool<MakeRefInput> {
-	constructor(
-		private readonly getIndex: () => GraphIndex,
-		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
-	) {}
+	constructor(private readonly registry: GraphRegistry) {}
 
 	async invoke(
 		options: vscode.LanguageModelToolInvocationOptions<MakeRefInput>,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		await this.ensureReady();
+		await this.registry.ensureReady();
 		if (token.isCancellationRequested) {
 			return textResult(t('(call cancelled)'));
 		}
@@ -64,8 +62,11 @@ export class MakeRefTool implements vscode.LanguageModelTool<MakeRefInput> {
 			return textResult(t('The line parameter must be a 1-based line number.'));
 		}
 
-		const graphRoot = this.getGraphRoot();
-		const absolutePath = normalizeFilePath(input.filePath, graphRoot);
+		const routed = this.registry.resolveFile(input.filePath, input.graphRoot);
+		if (routed.kind !== 'ok') {
+			return textResult(routed.message);
+		}
+		const { absolutePath, displayPath, graphRoot } = routed;
 		const content = await readCurrentText(absolutePath);
 		if (content === undefined) {
 			return textResult(
@@ -107,14 +108,16 @@ export class MakeRefTool implements vscode.LanguageModelTool<MakeRefInput> {
 		}
 
 		const kind = input.kind === 'embed' ? 'embed' : 'inline';
-		const displayPath = toDisplayPath(absolutePath, graphRoot);
 
 		const overrides = collectOpenMarkdownOverrides();
-		const taken = collectTakenUuids(this.getIndex(), {
-			current: parsed,
-			currentPath: absolutePath,
-			overrides,
-		});
+		const taken = collectTakenUuidsAcrossGraphs(
+			this.registry.getAll().map((handle) => handle.index),
+			{
+				current: parsed,
+				currentPath: absolutePath,
+				overrides,
+			},
+		);
 
 		const plan = buildIdInsertionPlan(parsed, blockIndex, {
 			isUuidTaken: (uuid) => taken.has(uuid),

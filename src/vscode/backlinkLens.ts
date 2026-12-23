@@ -64,13 +64,14 @@ export class BacklinkLensProvider implements vscode.CodeLensProvider, vscode.Dis
 				parts.push(t('· ⚠ This ID is duplicated'));
 			}
 
+			const graphRoot = this.deps.getGraphForFile(document.uri.fsPath)?.root;
 			lenses.push(
 				new vscode.CodeLens(range, {
 					title: parts.join(' '),
 					// CodeLens 的 tooltip 只接受 string，拿不到可点击链接。
 					tooltip: formatTooltipText(anchor.tooltip),
 					command: SHOW_BACKLINKS_PANEL_COMMAND,
-					arguments: [anchor.uuid],
+					arguments: graphRoot ? [anchor.uuid, graphRoot] : [anchor.uuid],
 				}),
 			);
 		}

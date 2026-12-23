@@ -12,9 +12,9 @@ import {
 	formatIdPropertyLine,
 	generateBlockUuid,
 } from '../../core/blockIdentity';
-import type { GraphIndex } from '../../core/graphIndex';
 import { t } from '../../core/i18n';
-import { collectOpenMarkdownOverrides, collectTakenUuids } from '../documentText';
+import { collectOpenMarkdownOverrides, collectTakenUuidsAcrossGraphs } from '../documentText';
+import type { GraphRegistry } from '../graphRegistry';
 import { textResult } from './common';
 
 export interface NewIdInput {
@@ -25,16 +25,13 @@ export interface NewIdInput {
 }
 
 export class NewIdTool implements vscode.LanguageModelTool<NewIdInput> {
-	constructor(
-		private readonly getIndex: () => GraphIndex,
-		private readonly ensureReady: () => Promise<void>,
-	) {}
+	constructor(private readonly registry: GraphRegistry) {}
 
 	async invoke(
 		options: vscode.LanguageModelToolInvocationOptions<NewIdInput>,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		await this.ensureReady();
+		await this.registry.ensureReady();
 		if (token.isCancellationRequested) {
 			return textResult(t('(call cancelled)'));
 		}
@@ -43,9 +40,12 @@ export class NewIdTool implements vscode.LanguageModelTool<NewIdInput> {
 		const count = Math.max(1, Math.min(Math.floor(rawCount), 20));
 		const labels = Array.isArray(options.input.labels) ? options.input.labels : [];
 
-		// 已打开文档的实时内容也要算占用：AI 可能刚写了 id:: 但还没保存。
+		// 全工作区全部已加载图谱 + 已打开文档联合查重。
 		const overrides = collectOpenMarkdownOverrides();
-		const taken = collectTakenUuids(this.getIndex(), { overrides });
+		const taken = collectTakenUuidsAcrossGraphs(
+			this.registry.getAll().map((handle) => handle.index),
+			{ overrides },
+		);
 
 		const lines: string[] = [
 			t('Fresh Tine/Logseq block IDs (UUID v4). No file was modified.'),

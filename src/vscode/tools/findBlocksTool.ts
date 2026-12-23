@@ -12,18 +12,20 @@ import * as vscode from 'vscode';
 
 import { searchBlocks } from '../../core/blockSearch';
 import { parseMarkdown } from '../../core/blockParser';
-import { GraphIndex } from '../../core/graphIndex';
 import { t } from '../../core/i18n';
 import { buildNoteOutline, outlineWasCollapsed, renderOutline } from '../../core/noteOutline';
+import type { GraphRegistry } from '../graphRegistry';
 import { readConfig } from '../indexService';
 import { collectOpenMarkdownOverrides, readCurrentText } from '../documentText';
-import { normalizeFilePath, textResult, toDisplayPath } from './common';
+import { resolveScopedGraphs, textResult } from './common';
 
 export interface FindBlocksInput {
 	/** 查询词；空格分隔多个词，全部命中才算匹配。配合 filePath 时可留空，表示列举该文件的块。 */
 	query?: string;
-	/** 只搜索指定文件；相对路径按图谱根解析。 */
+	/** 只搜索指定文件；相对路径按已加载图谱解析。 */
 	filePath?: string;
+	/** 可选：限定在指定图谱根目录（或唯一图谱名）内搜索或消歧同名相对路径。 */
+	graphRoot?: string;
 	/** 最多返回多少条，默认 10，最大 200。 */
 	limit?: number;
 	/** 是否搜索块正文（`ownLines`），默认只搜索块首行。 */
@@ -52,31 +54,26 @@ export interface FindBlocksInput {
 }
 
 export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput> {
-	constructor(
-		private readonly getIndex: () => GraphIndex,
-		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
-	) {}
+	constructor(private readonly registry: GraphRegistry) {}
 
 	async invoke(
 		options: vscode.LanguageModelToolInvocationOptions<FindBlocksInput>,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		await this.ensureReady();
+		await this.registry.ensureReady();
 		if (token.isCancellationRequested) {
 			return textResult(t('(call cancelled)'));
 		}
 
 		const query = typeof options.input.query === 'string' ? options.input.query.trim() : '';
 		const headingsOnly = options.input.headingsOnly === true;
-		const graphRoot = this.getGraphRoot();
+		const requestedGraphRoot =
+			typeof options.input.graphRoot === 'string' ? options.input.graphRoot.trim() : undefined;
 
 		/**
 		 * 目录模式：必须指定 filePath。
 		 *
 		 * 放在关键词匹配之前——目录是「整篇的结构」，与查询词无关。
-		 * 若同时给了 query，仍然忽略它：AI 想知道的是「这篇有哪些节」，
-		 * 而不是「哪些节的标题里有这个词」（后者用普通搜索更合适）。
 		 */
 		if (options.input.outline === true) {
 			if (!options.input.filePath) {
@@ -84,9 +81,13 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 					t('outline mode needs a filePath: pass the note you want the outline of, for example `pages/some-note.md`.'),
 				);
 			}
+			const routed = this.registry.resolveFile(options.input.filePath, requestedGraphRoot);
+			if (routed.kind !== 'ok') {
+				return textResult(routed.message);
+			}
 			return this.buildOutlineResult(
-				normalizeFilePath(options.input.filePath, graphRoot),
-				graphRoot,
+				routed.absolutePath,
+				routed.displayPath,
 				options.input,
 			);
 		}
@@ -99,29 +100,61 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 			);
 		}
 
-		const targetPath = options.input.filePath
-			? normalizeFilePath(options.input.filePath, graphRoot)
-			: undefined;
+		const limit = Math.max(1, Math.min(options.input.limit ?? 10, 200));
+		const headingLevel =
+			typeof options.input.headingLevel === 'number' && options.input.headingLevel >= 1
+				? Math.min(Math.trunc(options.input.headingLevel), 6)
+				: undefined;
+		const overrides = collectOpenMarkdownOverrides();
+		const pathDepth = readConfig().backlinkPathDepth;
 
-		const candidates = searchBlocks(this.getIndex(), {
-			query,
-			filePath: targetPath,
-			limit: options.input.limit ?? 10,
-			includeContent: options.input.includeContent ?? false,
-			headingsOnly,
-			headingLevel:
-				typeof options.input.headingLevel === 'number' && options.input.headingLevel >= 1
-					? Math.min(Math.trunc(options.input.headingLevel), 6)
-					: undefined,
-			pathDepth: readConfig().backlinkPathDepth,
-			overrides: collectOpenMarkdownOverrides(),
-		});
+		let targetPath: string | undefined;
+		let targetDisplayPath = '';
+		let targetHandles = this.registry.getAll();
 
-		if (candidates.length === 0) {
+		if (options.input.filePath) {
+			const routed = this.registry.resolveFile(options.input.filePath, requestedGraphRoot);
+			if (routed.kind !== 'ok') {
+				return textResult(routed.message);
+			}
+			targetPath = routed.absolutePath;
+			targetDisplayPath = routed.displayPath;
+			targetHandles = routed.handle ? [routed.handle] : [];
+		} else {
+			const scoped = resolveScopedGraphs(this.registry, requestedGraphRoot);
+			if ('error' in scoped) {
+				return textResult(scoped.error);
+			}
+			targetHandles = scoped.handles;
+		}
+
+		const merged: Array<{
+			candidate: ReturnType<typeof searchBlocks>[number];
+			graphRoot: string;
+		}> = [];
+
+		for (const handle of targetHandles) {
+			const hits = searchBlocks(handle.index, {
+				query,
+				filePath: targetPath,
+				limit,
+				includeContent: options.input.includeContent ?? false,
+				headingsOnly,
+				headingLevel,
+				pathDepth,
+				overrides,
+			});
+			for (const hit of hits) {
+				merged.push({ candidate: hit, graphRoot: handle.root });
+			}
+		}
+
+		// 若指定了单文件但该文件未归属任何已索引图谱（例如工作区未检测到图谱），兜底为空提示。
+		const finalHits = merged.slice(0, limit);
+
+		if (finalHits.length === 0) {
 			if (query.length === 0) {
-				return textResult(
-					t('No heading block found in {0}.', toDisplayPath(targetPath ?? '', graphRoot)),
-				);
+				return textResult(t('No heading block found in {0}.', targetDisplayPath));
 			}
 			return textResult(
 				t('No block matched "{0}". Try a shorter query, or set includeContent: true to search block bodies.', query),
@@ -130,12 +163,8 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 
 		const lines: string[] = [
 			query.length === 0
-				? t(
-						'Listed {0} block(s) in {1}.',
-						candidates.length,
-						toDisplayPath(targetPath ?? '', graphRoot),
-					)
-				: t('Found {0} candidate block(s) for "{1}".', candidates.length, query),
+				? t('Listed {0} block(s) in {1}.', finalHits.length, targetDisplayPath)
+				: t('Found {0} candidate block(s) for "{1}".', finalHits.length, query),
 			'',
 		];
 
@@ -143,12 +172,13 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 		// 每条都带「面包屑 + 子树规模 + 空行」会显著拖慢模型读完的速度。
 		const compact = query.length === 0;
 
-		for (let index = 0; index < candidates.length; index++) {
-			const candidate = candidates[index];
-			if (!candidate) {
+		for (let index = 0; index < finalHits.length; index++) {
+			const entry = finalHits[index];
+			if (!entry) {
 				continue;
 			}
-			const displayPath = toDisplayPath(candidate.path, graphRoot);
+			const { candidate, graphRoot } = entry;
+			const displayPath = this.registry.formatDisplayPath(candidate.path, graphRoot);
 
 			if (compact) {
 				const idText = candidate.uuid
@@ -220,15 +250,13 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 	 */
 	private async buildOutlineResult(
 		absolutePath: string,
-		graphRoot: string | undefined,
+		displayPath: string,
 		input: FindBlocksInput,
 	): Promise<vscode.LanguageModelToolResult> {
 		// 编辑器优先：用户可能刚改过还没保存，目录应当反映眼前的这一版。
 		const content = await readCurrentText(absolutePath);
 		if (content === undefined) {
-			return textResult(
-				t('Cannot read file: {0}', toDisplayPath(absolutePath, graphRoot)),
-			);
+			return textResult(t('Cannot read file: {0}', displayPath));
 		}
 
 		const parsed = parseMarkdown(absolutePath, content);
@@ -243,7 +271,6 @@ export class FindBlocksTool implements vscode.LanguageModelTool<FindBlocksInput>
 		const entries = buildNoteOutline(parsed, outlineOptions);
 		const collapsed = outlineWasCollapsed(parsed, outlineOptions);
 
-		const displayPath = toDisplayPath(absolutePath, graphRoot);
 		const totalReferences = parsed.references.length;
 		const lines: string[] = [
 			t('Outline of {0}: {1} entries, {2} block references in total.', displayPath, entries.length, totalReferences),

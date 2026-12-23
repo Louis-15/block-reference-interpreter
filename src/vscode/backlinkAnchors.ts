@@ -11,7 +11,7 @@ import { parseMarkdown } from '../core/blockParser';
 import { t } from '../core/i18n';
 import { buildAnchorFromReport, type BacklinkAnchor } from '../core/backlinkBadge';
 import { buildBacklinkReport } from '../core/backlinkReport';
-import type { GraphIndex } from '../core/graphIndex';
+import type { GraphHandle } from './graphRegistry';
 
 export type { BacklinkAnchor };
 
@@ -20,7 +20,7 @@ const MAX_TOOLTIP_PAGES = 8;
 
 /** 锚点收集所需的依赖。 */
 export interface AnchorDeps {
-	getIndex: () => GraphIndex;
+	getGraphForFile: (filePath: string) => GraphHandle | undefined;
 	ensureReady: () => Promise<void>;
 	isIndexedFile: (filePath: string) => boolean;
 	log: (message: string) => void;
@@ -68,8 +68,12 @@ export class BacklinkAnchorCache {
 	}
 
 	private collect(document: vscode.TextDocument, deps: AnchorDeps): BacklinkAnchor[] {
+		const graph = deps.getGraphForFile(document.uri.fsPath);
+		if (!graph) {
+			return [];
+		}
 		const parsed = parseMarkdown(document.uri.fsPath, document.getText());
-		const index = deps.getIndex();
+		const index = graph.index;
 		const anchors: BacklinkAnchor[] = [];
 
 		for (const block of parsed.blocks) {

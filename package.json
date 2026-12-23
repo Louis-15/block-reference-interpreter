@@ -63,6 +63,10 @@
               "type": "string",
               "description": "%tineBlockRef_readBlock.filePath.description%"
             },
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_readBlock.graphRoot.description%"
+            },
             "startLine": {
               "type": "number",
               "description": "%tineBlockRef_readBlock.startLine.description%"
@@ -100,6 +104,10 @@
             "filePath": {
               "type": "string",
               "description": "%tineBlockRef_readNote.filePath.description%"
+            },
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_readNote.graphRoot.description%"
             },
             "mode": {
               "type": "string",
@@ -143,6 +151,10 @@
             "limit": {
               "type": "number",
               "description": "%tineBlockRef_findBacklinks.limit.description%"
+            },
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_findBacklinks.graphRoot.description%"
             }
           },
           "required": [
@@ -194,6 +206,10 @@
               "type": "string",
               "description": "%tineBlockRef_findBlocks.filePath.description%"
             },
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_findBlocks.graphRoot.description%"
+            },
             "limit": {
               "type": "number",
               "description": "%tineBlockRef_findBlocks.limit.description%"
@@ -236,6 +252,10 @@
               "type": "string",
               "description": "%tineBlockRef_makeRef.filePath.description%"
             },
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_makeRef.graphRoot.description%"
+            },
             "line": {
               "type": "number",
               "description": "%tineBlockRef_makeRef.line.description%"
@@ -274,6 +294,10 @@
             "filePath": {
               "type": "string",
               "description": "%tineBlockRef_link.filePath.description%"
+            },
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_link.graphRoot.description%"
             },
             "destination": {
               "type": "object",
@@ -358,6 +382,10 @@
             "filePath": {
               "type": "string",
               "description": "%tineBlockRef_checkRefs.filePath.description%"
+            },
+            "graphRoot": {
+              "type": "string",
+              "description": "%tineBlockRef_checkRefs.graphRoot.description%"
             },
             "blockIds": {
               "type": "array",
@@ -475,6 +503,14 @@
           "type": "string",
           "default": "",
           "description": "%tineBlockRef.graphRoot%"
+        },
+        "tineBlockRef.graphRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "%tineBlockRef.graphRoots%"
         },
         "tineBlockRef.include": {
           "type": "array",

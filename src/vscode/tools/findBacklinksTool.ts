@@ -8,9 +8,9 @@
 import * as vscode from 'vscode';
 
 import { buildBacklinkReport, renderBacklinkReport } from '../../core/backlinkReport';
-import type { GraphIndex } from '../../core/graphIndex';
+import type { GraphRegistry } from '../graphRegistry';
 import { readConfig } from '../indexService';
-import { normalizeUuid, textResult } from './common';
+import { normalizeUuid, resolveScopedGraphs, textResult } from './common';
 import { t } from '../../core/i18n';
 
 export interface FindBacklinksInput {
@@ -18,20 +18,18 @@ export interface FindBacklinksInput {
 	blockId: string;
 	/** 最多返回多少条，默认 50。 */
 	limit?: number;
+	/** 可选：限定在指定图谱根目录（或唯一图谱名）内查询反链。 */
+	graphRoot?: string;
 }
 
 export class FindBacklinksTool implements vscode.LanguageModelTool<FindBacklinksInput> {
-	constructor(
-		private readonly getIndex: () => GraphIndex,
-		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
-	) {}
+	constructor(private readonly registry: GraphRegistry) {}
 
 	async invoke(
 		options: vscode.LanguageModelToolInvocationOptions<FindBacklinksInput>,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		await this.ensureReady();
+		await this.registry.ensureReady();
 		if (token.isCancellationRequested) {
 			return textResult(t('(call cancelled)'));
 		}
@@ -43,23 +41,62 @@ export class FindBacklinksTool implements vscode.LanguageModelTool<FindBacklinks
 			);
 		}
 
-		const index = this.getIndex();
-		const graphRoot = this.getGraphRoot();
+		const scoped = resolveScopedGraphs(this.registry, options.input.graphRoot);
+		if ('error' in scoped) {
+			return textResult(scoped.error);
+		}
+		const handles = scoped.handles;
+		if (handles.length === 0) {
+			return textResult(t('No Tine graph is currently indexed.'));
+		}
+
 		const limit = Math.max(1, Math.min(options.input.limit ?? 50, 200));
+		const maxPathDepth = readConfig().backlinkPathDepth;
+		const multiGraph = this.registry.isMultiGraph();
 
-		// 与编辑器内的反链面板共用同一套分组与排序，避免「面板说 3 条、工具说 4 条」。
-		const report = buildBacklinkReport(index, uuid, {
-			maxPathDepth: readConfig().backlinkPathDepth,
-		});
-		const text = renderBacklinkReport(report, {
-			graphRoot,
-			maxItemsPerGroup: limit,
-			// AI 工具必须给硬预算：只限组内条数挡不住「被上百个页面各引用一次」。
-			maxTotalItems: limit,
-			purpose: 'tool',
-		});
+		// 单图谱时保持与原版完全一致的输出格式。
+		if (handles.length === 1) {
+			const only = handles[0]!;
+			const report = buildBacklinkReport(only.index, uuid, { maxPathDepth });
+			const text = renderBacklinkReport(report, {
+				graphRoot: only.root,
+				maxItemsPerGroup: limit,
+				maxTotalItems: limit,
+				purpose: 'tool',
+			});
+			return textResult(multiGraph ? `## [${only.name}]\n\n${text}` : text);
+		}
 
-		return textResult(text);
+		// 多图谱联合查询：优先展示包含定义或引用的图谱，避免输出一堆空报告。
+		const sections: string[] = [];
+		let remaining = limit;
+		for (const handle of handles) {
+			const report = buildBacklinkReport(handle.index, uuid, { maxPathDepth });
+			if (report.definitions.length === 0 && report.itemCount === 0) {
+				continue;
+			}
+			const budget = Math.max(1, remaining);
+			const text = renderBacklinkReport(report, {
+				graphRoot: handle.root,
+				maxItemsPerGroup: budget,
+				maxTotalItems: budget,
+				purpose: 'tool',
+			});
+			sections.push(`## [${handle.name}]\n\n${text}`);
+			remaining = Math.max(0, remaining - report.itemCount);
+			if (remaining === 0) {
+				break;
+			}
+		}
+
+		if (sections.length === 0) {
+			const names = handles.map((h) => h.name).join(', ');
+			return textResult(
+				t('No block or backlink found for `{0}` across loaded graphs ({1}).', uuid, names),
+			);
+		}
+
+		return textResult(sections.join('\n\n---\n\n'));
 	}
 
 	async prepareInvocation(): Promise<vscode.PreparedToolInvocation> {

@@ -77,21 +77,35 @@ export interface TakenUuidOptions {
  * 当前文件在索引中的旧版本必须排除，否则删掉的 ID 仍会被当成占用。
  */
 export function collectTakenUuids(index: GraphIndex, options: TakenUuidOptions = {}): Set<string> {
+	return collectTakenUuidsAcrossGraphs([index], options);
+}
+
+/**
+ * 收集多个图谱与已打开文档中所有已占用的 UUID。
+ *
+ * 多图谱下生成新 UUID 时统一跨全部已加载图谱查重，降低日后合并或移动笔记时发生 UUID 冲突的概率。
+ */
+export function collectTakenUuidsAcrossGraphs(
+	indexes: readonly GraphIndex[],
+	options: TakenUuidOptions = {},
+): Set<string> {
 	const { current, currentPath, overrides } = options;
 	const taken = new Set<string>();
 
-	for (const path of index.listFiles()) {
-		if (currentPath && path === currentPath) {
-			continue;
-		}
-		const parsed = overrides?.get(path) ?? index.getParsedFile(path);
-		for (const uuid of parsed?.blocksById.keys() ?? []) {
-			taken.add(uuid);
+	for (const index of indexes) {
+		for (const filePath of index.listFiles()) {
+			if (currentPath && filePath === currentPath) {
+				continue;
+			}
+			const parsed = overrides?.get(filePath) ?? index.getParsedFile(filePath);
+			for (const uuid of parsed?.blocksById.keys() ?? []) {
+				taken.add(uuid);
+			}
 		}
 	}
 
-	for (const [path, parsed] of overrides ?? []) {
-		if (currentPath && path === currentPath) {
+	for (const [filePath, parsed] of overrides ?? []) {
+		if (currentPath && filePath === currentPath) {
 			continue;
 		}
 		for (const uuid of parsed.blocksById.keys()) {

@@ -18,12 +18,12 @@
 import * as vscode from 'vscode';
 
 import { splitLines } from '../core/blockParser';
-import type { GraphIndex } from '../core/graphIndex';
-import { detectGraphRoot, isGraphContentFile, nodePathProbe } from '../core/graphLocator';
+import { isGraphContentFile } from '../core/graphLocator';
 import { findHoverTarget } from '../core/hoverLocator';
 import { scanReferences } from '../core/refScanner';
 import { locateAllReferences } from '../core/refLocator';
 import type { ReferenceHit } from '../core/types';
+import type { GraphHandle } from './graphRegistry';
 import { readConfig } from './indexService';
 import { buildBlockHover, getInlineTitle } from './hoverContent';
 import { t } from '../core/i18n';
@@ -38,9 +38,9 @@ export class BlockReferenceHoverProvider implements vscode.HoverProvider {
 	private readonly cache = new Map<string, DocumentCache>();
 
 	constructor(
-		private readonly getIndex: () => GraphIndex,
+		private readonly getGraphForFile: (filePath: string) => GraphHandle | undefined,
 		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
+		private readonly formatDisplayPath: (absolutePath: string, graphRoot?: string) => string,
 		/** 诊断日志出口。悬停是「静默失败」最难查的功能，任何一条返回 undefined 的路径都要留痕。 */
 		private readonly log?: (message: string) => void,
 	) {}
@@ -74,19 +74,25 @@ export class BlockReferenceHoverProvider implements vscode.HoverProvider {
 			return undefined;
 		}
 
-		// 只对图谱内的笔记生效：其他 Markdown 文件里出现 ((uuid)) 多半是无关文本。
-		const detectedRoot = detectGraphRoot(document.uri.fsPath, nodePathProbe) ?? undefined;
-		const graphRoot = this.getGraphRoot() ?? detectedRoot;
-		if (!graphRoot) {
+		// 索引可能还在建，等它就绪再算，否则首次打开多图谱工作区时会提前误判无图谱。
+		await this.ensureReady();
+		if (token.isCancellationRequested) {
+			this.log?.(t('[Hover skipped] Cancelled while waiting for the index'));
+			return undefined;
+		}
+
+		// 只对已注册图谱内的笔记生效，严格按文档所属图谱解析，防止串库。
+		const graph = this.getGraphForFile(document.uri.fsPath);
+		if (!graph) {
 			this.log?.(t('[Hover skipped] No graph root found: {0}', document.uri.fsPath));
 			return undefined;
 		}
-		if (!isGraphContentFile(document.uri.fsPath, graphRoot)) {
+		if (!isGraphContentFile(document.uri.fsPath, graph.root)) {
 			this.log?.(
 				t(
 					'[Hover skipped] File is not under pages/ or journals/: {0} (graph root {1})',
 					document.uri.fsPath,
-					graphRoot,
+					graph.root,
 				),
 			);
 			return undefined;
@@ -103,14 +109,7 @@ export class BlockReferenceHoverProvider implements vscode.HoverProvider {
 		const confirmedRefs = this.getReferences(document);
 
 		const config = readConfig();
-		const index = this.getIndex();
-
-		// 视觉范围判定需要索引里的标题长度，所以先确保索引就绪。
-		await this.ensureReady();
-		if (token.isCancellationRequested) {
-			this.log?.(t('[Hover skipped] Cancelled while waiting for the index'));
-			return undefined;
-		}
+		const index = graph.index;
 
 		// activeLine 模式下，光标所在行显示真实原文，视觉边界就是原文范围；
 		// 其他行仍按替换文本的宽度算，否则 hover 会整段失灵。
@@ -174,11 +173,19 @@ export class BlockReferenceHoverProvider implements vscode.HoverProvider {
 		const visualEnd = Math.max(target.reference.end, target.visualEnd);
 		const range = new vscode.Range(position.line, target.reference.start, position.line, visualEnd);
 
-		const markdown = buildBlockHover(index, target.reference.uuid, {
-			hoverPreviewLines: config.hoverPreviewLines,
-			hideProperties: config.hideProperties,
-			stripHeadingMarks: config.renderStripHeadingMarks,
-		});
+		const markdown = buildBlockHover(
+			index,
+			target.reference.uuid,
+			{
+				hoverPreviewLines: config.hoverPreviewLines,
+				hideProperties: config.hideProperties,
+				stripHeadingMarks: config.renderStripHeadingMarks,
+			},
+			{
+				graphRoot: graph.root,
+				formatPath: (absPath) => this.formatDisplayPath(absPath, graph.root),
+			},
+		);
 
 		return new vscode.Hover(markdown, range);
 	}

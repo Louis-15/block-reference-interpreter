@@ -26,6 +26,11 @@ export function readConfig() {
 	const config = vscode.workspace.getConfiguration('tineBlockRef');
 	return {
 		graphRoot: config.get<string>('graphRoot', '').trim(),
+		/** 可选的多图谱显式根目录列表（向后兼容保留单数 `graphRoot`）。 */
+		graphRoots: config
+			.get<string[]>('graphRoots', [])
+			.map((item) => item.trim())
+			.filter((item) => item.length > 0),
 		include: config.get<string[]>('include', ['pages/**/*.md', 'journals/**/*.md']),
 		exclude: config.get<string[]>('exclude', [
 			'logseq/**',

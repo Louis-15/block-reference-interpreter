@@ -7,22 +7,30 @@
 
 import * as vscode from 'vscode';
 
-import type { GraphIndex } from '../../core/graphIndex';
+import { GraphIndex } from '../../core/graphIndex';
 import { t } from '../../core/i18n';
 import { parseMarkdown } from '../../core/blockParser';
 import { auditReferences, type RefAuditIssue } from '../../core/refAudit';
 import { readCurrentText } from '../documentText';
-import { normalizeFilePath, normalizeUuid, textResult, toDisplayPath } from './common';
+import type { GraphRegistry } from '../graphRegistry';
+import { formatCrossGraphUuidHint, normalizeUuid, textResult } from './common';
 
 export interface CheckRefsInput {
-	/** 笔记文件路径；相对路径按图谱根解析。 */
+	/** 笔记文件路径；相对路径按已加载图谱解析。 */
 	filePath: string;
+	/** 可选：限定在指定图谱根目录（或唯一图谱名）内解析同名相对路径。 */
+	graphRoot?: string;
 	/** 只检查这些 UUID 的引用；不传则检查全部。 */
 	blockIds?: string[];
 }
 
 /** 把问题列表渲染成紧凑的文本。 */
-function renderIssues(title: string, issues: RefAuditIssue[], graphRoot: string | undefined): string[] {
+function renderIssues(
+	title: string,
+	issues: RefAuditIssue[],
+	registry: GraphRegistry,
+	graphRoot: string | undefined,
+): string[] {
 	if (issues.length === 0) {
 		return [];
 	}
@@ -32,28 +40,29 @@ function renderIssues(title: string, issues: RefAuditIssue[], graphRoot: string 
 	for (const issue of sorted) {
 		const location =
 			issue.path && issue.path.length > 0
-				? `${toDisplayPath(issue.path, graphRoot)}:${(issue.line ?? 0) + 1}`
+				? `${registry.formatDisplayPath(issue.path, graphRoot)}:${(issue.line ?? 0) + 1}`
 				: issue.line !== undefined
 					? `${(issue.line ?? 0) + 1}`
 					: '';
-		lines.push(`- ${location ? `${location} ` : ''}[${issue.code}] ${issue.message}`);
+		const crossHint =
+			issue.code === 'dangling-reference' && issue.uuid
+				? formatCrossGraphUuidHint(registry, issue.uuid, graphRoot)
+				: undefined;
+		const suffix = crossHint ? ` (${crossHint})` : '';
+		lines.push(`- ${location ? `${location} ` : ''}[${issue.code}] ${issue.message}${suffix}`);
 	}
 	lines.push('');
 	return lines;
 }
 
 export class CheckRefsTool implements vscode.LanguageModelTool<CheckRefsInput> {
-	constructor(
-		private readonly getIndex: () => GraphIndex,
-		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
-	) {}
+	constructor(private readonly registry: GraphRegistry) {}
 
 	async invoke(
 		options: vscode.LanguageModelToolInvocationOptions<CheckRefsInput>,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		await this.ensureReady();
+		await this.registry.ensureReady();
 		if (token.isCancellationRequested) {
 			return textResult(t('(call cancelled)'));
 		}
@@ -65,8 +74,11 @@ export class CheckRefsTool implements vscode.LanguageModelTool<CheckRefsInput> {
 			);
 		}
 
-		const graphRoot = this.getGraphRoot();
-		const absolutePath = normalizeFilePath(input.filePath, graphRoot);
+		const routed = this.registry.resolveFile(input.filePath, input.graphRoot);
+		if (routed.kind !== 'ok') {
+			return textResult(routed.message);
+		}
+		const { absolutePath, displayPath, handle, graphRoot } = routed;
 		const content = await readCurrentText(absolutePath);
 		if (content === undefined) {
 			return textResult(
@@ -79,13 +91,12 @@ export class CheckRefsTool implements vscode.LanguageModelTool<CheckRefsInput> {
 			? input.blockIds.map((value) => normalizeUuid(value)).filter((value) => value.length > 0)
 			: undefined;
 
-		// 当前文件以实时文本为准；其他文件仍查索引。
-		const result = auditReferences(parsed, this.getIndex(), {
+		// 审计严格只以所属图谱索引为准，不把另一图谱的块冒充为本库有效引用。
+		const result = auditReferences(parsed, handle?.index ?? new GraphIndex(), {
 			blockIds,
 			tabSize: 4,
 		});
 
-		const displayPath = toDisplayPath(absolutePath, graphRoot);
 		const header = result.ok
 			? t('Audit of {0}: OK', displayPath)
 			: t(
@@ -96,8 +107,8 @@ export class CheckRefsTool implements vscode.LanguageModelTool<CheckRefsInput> {
 				);
 
 		const lines: string[] = [header, ''];
-		lines.push(...renderIssues(t('Errors:'), result.errors, graphRoot));
-		lines.push(...renderIssues(t('Warnings:'), result.warnings, graphRoot));
+		lines.push(...renderIssues(t('Errors:'), result.errors, this.registry, graphRoot));
+		lines.push(...renderIssues(t('Warnings:'), result.warnings, this.registry, graphRoot));
 		lines.push(
 			t(
 				'Summary: {0} reference(s), {1} block ID(s), {2} malformed reference(s).',

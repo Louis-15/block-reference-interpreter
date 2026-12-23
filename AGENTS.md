@@ -40,25 +40,35 @@ AI 自由路径（`#blockMakeRef`、`#blockLink`）**只返回补丁文本**，�
 两层，由一条约定隔开：**`src/core/` 中任何文件都不 import `vscode`**。
 
 - `src/core/` 纯解析与渲染：块树、引用扫描、索引、**笔记目录**、**按行切片**、
-  反链报告、HTML 生成、图谱探测、**文件枚举**、**变更队列**。
+  反链报告、HTML 生成、图谱探测、**文件枚举**、**变更队列**、**多图谱路径与路由**。
 - `src/vscode/` 适配层：工具、命令、悬停、行内渲染、反链徽章与面板、
-  配置读取、文件系统适配、编辑器防抖、变更重放、图谱根探测。
+  配置读取、文件系统适配、编辑器防抖、变更重放、图谱根探测、**多图谱注册表**。
 
 约定带来的直接好处是 `src/test/` 能在 plain Node 下跑完全部测试，不需要启动
 VS Code 宿主。往 core 里塞 `vscode` 依赖会一次性摧毁这个能力——需要宿主能力时，
 把判断需要的信息作为参数传进来，而不是 import。
 
-**`indexService.ts` 一度涨到 734 行（超过 600 行的红线），已按职责拆开。**
-新增能力时不要往它里面堆，按下面这条线判断归属：
+**`indexService.ts` 现只负责单个明确 `graphRoot` 的索引与维护，不再监听全局工作区/配置。**
+它一度涨到 734 行（超过 600 行的红线），按职责拆开并升级为多图谱后，新增能力按下面归属判断：
 
 | 关注点 | 去处 |
 |---|---|
 | 配置默认值 | `vscode/config.ts` |
 | 文件系统读写 | `vscode/workspaceFs.ts` |
-| 图谱根探测 | `vscode/graphRootResolver.ts` |
+| 图谱根探测与合并去重 | `vscode/graphRootResolver.ts` |
+| 多图谱路径、归属判定与同名消歧 | `core/multiGraph.ts` |
+| 多图谱文件路由与选择器消歧 | `core/graphFileRouter.ts` |
+| 多图谱编排、全局监听与串行化同步 | `vscode/graphRegistry.ts` |
 | 重建期间的变更排队 | `core/pendingChanges.ts` + `vscode/indexReplay.ts` |
 | 编辑器防抖与关闭回滚 | `vscode/documentDebouncer.ts` |
 | 文件枚举规则 | `core/graphFiles.ts` |
+
+**VS Code 版与 Antigravity 版（MCP）的多图谱实现有本质差异，不要照搬：**
+
+- VS Code 版的 AI 工具与编辑器同进程，**不引入** `sharedWorkspaceRoots.ts`；
+- `graphRootResolver.ts` 将显式配置（`graphRoots` + `graphRoot`）与 `workspaceFolders` 自动探测结果**合并去重**（不是显式覆盖自动探测），防止老用户在全局设置里留过 `graphRoot` 后新打开的工作区图谱被静默屏蔽；
+- 同名图谱文件夹通过 `buildGraphDisplayNameMap` 自动附带父目录消歧（全路径仍同名时再附盘符前缀）；
+- `selectGraphRoot()` 在有工作区时优先写入 `ConfigurationTarget.Workspace`，避免污染其他工作区。
 
 **回车 / 块内换行**也遵守这条边界：判断逻辑在 `src/core/blockSplit.ts`（纯函数），
 `src/vscode/enterBehavior.ts` 只负责接收命令、执行编辑。新增按键行为时先写 core
@@ -254,9 +264,18 @@ watcher 或编辑器防抖直接 `updateFile`，数据会先写进索引、随�
 比明确告知「只显示了前 N 条」危险得多。凡是「保证」「永不」这类措辞，
 先确认真有条代码保证。
 
-**`package.nls.json` 里重复的键会静默取最后一个。** 多次改动累积出过
-`tineBlockRef_readBlock.modelDescription` 定义两遍的情况，旧定义被悄悄保留。
-改文案后跑一次 `ConvertFrom-Json` 计数，或用脚本核对键唯一性。
+**`package.nls.json` / `package.nls.zh-cn.json` / `l10n/bundle.l10n.zh-cn.json` 里重复的键会静默取最后一个。** 多次改动累积出过
+`tineBlockRef_readBlock.modelDescription` 定义两遍、以及 `l10n` 中 `(block data missing)` / `(empty block)` 重复的情况，旧定义被悄悄保留。
+改文案后务必用脚本核对三个文件的键唯一性（`ConvertFrom-Json` 在部分版本会报错，也可按行检查 JSON 键）。
+
+**多图谱隔离与跨库边界是硬规则。** Tine / Logseq 不支持跨图谱渲染 `((uuid))`，因此：
+
+- 行内渲染、悬停预览、反链徽章/面板、展开全文与 `#blockCheck` 严格按**当前文档所属图谱**隔离；缺失 UUID 若存在于其他已加载图谱，仅附加文字提示，**不得跨库渲染**；
+- `#blockLink` 必须校验 `destination` 与每个 `target` 的归一化 `graphRoot` 一致，否则明确拒绝，防止写出死链；
+- 新建 ID 与补 ID（`#blockNewId`、`#blockMakeRef`、`blockIdService`）使用 `collectTakenUuidsAcrossGraphs` 跨全部已加载图谱联合查重，避免新生成冲突 UUID；
+- `GraphRegistry` 是唯一编排入口：只挂载 1 份全局工作区/配置/文档监听器，对 `syncGraphs` / `rebuildAll` 做链式串行化（`readyPromise`）防止并发竞态；空窗口打开单文件时允许临时自动纳管。
+
+**多图谱路径解析必须拦住逃逸与跨盘符路径。** `resolveRelativeFileAcrossGraphs` 需在 `path.resolve` 前先规范化并拦截显式 `..` 向上穿越与绝对路径；`isGraphContentFile` 需检查 `path.isAbsolute(relative)`，避免 Windows 跨盘符路径绕过归属判定。
 
 **模板字符串内的 CSS 注释不能出现反引号。** `const STYLES = \`...\`` 里的 CSS 注释写了
 反引号会提前终止字符串，报出的是一串看似无关的算术类型错误。
@@ -268,7 +287,8 @@ watcher 或编辑器防抖直接 `updateFile`，数据会先写进索引、随�
 **工具名有两套。** `registerTool` 用 `tineBlockRef_readBlock` 这类内部名，
 模型与用户看到的是 `blockRef` / `blockNote` / `blockBacklinks` / `blockNewId` /
 `blockFind` / `blockLink` / `blockMakeRef` / `blockCheck`。写指令、写文档、
-让 AI 引用时用后者，前者只在源码里出现。
+让 AI 引用时用后者，前者只在源码里出现。除 `blockNewId` 外的 7 个工具均支持可选参数
+`graphRoot`（接受图谱根路径或唯一图谱名，用于在多图谱工作区限定范围或消歧同名相对路径）。
 
 **块引用前面必须有空白，这是 Tine / Logseq 的原生规则。** 只识别「行首」或「空白之后」的 `((uuid))` 与 `{{embed`，`参考：((uuid))` 这种紧贴前文的写法在
 本扩展里能扫到（所以 VS Code 里看着正常），粘回 Tine 却是死链。审计用
@@ -314,14 +334,16 @@ watcher 或编辑器防抖直接 `updateFile`，数据会先写进索引、随�
 
 ## 体量
 
-`src/vscode/indexService.ts` 曾达 734 行（超过 600 行红线），已按职责拆到 544 行：
-配置读取、文件系统适配、图谱根探测、变更重放、编辑器防抖各自独立成模块
+`src/vscode/indexService.ts` 曾达 734 行（超过 600 行红线），先后按职责拆分并瘦身为单图谱索引器，当前 **314 行**：
+配置读取、文件系统适配、图谱根探测、变更重放、编辑器防抖各自独立成模块，
+多图谱编排与路径路由分别落在 `src/vscode/graphRegistry.ts`、`src/core/multiGraph.ts` 与 `src/core/graphFileRouter.ts`
 （见「架构」一节的归属表）。**这是拆分的模板**：先按职责切成纯函数模块，
 再让原文件只保留编排。
 
-当前接近红线的文件：`src/core/backlinkHtml.ts`（约 450 行，超 400 行警戒线）、
-`src/vscode/inlineRenderer.ts`（约 394 行，就在线上）。
-新功能另开文件；要往这两个文件里加逻辑时，先提出拆分方案再动手。
+当前超 400 行警戒线或压线的文件：`src/vscode/graphRegistry.ts`（**492 行**，已将纯路由决策拆至 `src/core/graphFileRouter.ts`；若继续增长可再拆汇总通知与分图谱日志）、
+`src/core/backlinkHtml.ts`（**454 行**，超 400 行警戒线）、
+`src/vscode/inlineRenderer.ts`（**398 行**，紧贴警戒线）。
+新功能另开文件；要往这些文件里加逻辑时，先提出拆分方案再动手。
 拆分时同步拆对应的 `src/test/*.test.ts`，保持覆盖率不变。
 
 `src/core/blockParser.ts` 一度因新增「顶格标题是块」涨到 445 行，已按职责拆出

@@ -23,15 +23,20 @@ import { normalizeUuid } from '../tools/common';
 import { openReadOnlyContent } from '../readOnlyContent';
 import { showBacklinkPanelView } from '../backlinkPanelView';import { OPEN_BACKLINK_AT_COMMAND } from '../backlinkCommands';
 import { openBacklinkAt } from './backlinkJump';
-import type { CommandDeps } from './expandCommands';
+import { resolveGraphForUuid, type CommandDeps } from './expandCommands';
 import { t } from '../../core/i18n';
 
 /**
  * 打开指定块的反链面板。
  *
  * @param uuid 目标块 UUID；不传时弹输入框
+ * @param graphRoot 可选图谱根（徽章/悬停链接透传，防止两库同 UUID 时点开错图谱）
  */
-export async function showBacklinksPanel(deps: CommandDeps, uuid?: string): Promise<void> {
+export async function showBacklinksPanel(
+	deps: CommandDeps,
+	uuid?: string,
+	graphRoot?: string,
+): Promise<void> {
 	let normalized = uuid ? normalizeUuid(uuid) : '';
 
 	if (!normalized) {
@@ -54,21 +59,27 @@ export async function showBacklinksPanel(deps: CommandDeps, uuid?: string): Prom
 
 	await deps.ensureReady();
 
+	const graph = resolveGraphForUuid(deps, normalized, graphRoot);
+	if (!graph) {
+		void vscode.window.showWarningMessage(t('This note is not in the indexed Tine graph.'));
+		return;
+	}
+
 	const config = readConfig();
-	const report = buildBacklinkReport(deps.getIndex(), normalized, {
+	const report = buildBacklinkReport(graph.index, normalized, {
 		maxPathDepth: config.backlinkPathDepth,
 		// 面板要展示引用处的完整上下文，所以保留子树。
 		includeSubtree: true,
 		hideProperties: config.hideProperties,
 		maxSubtreeLines: config.backlinkSubtreeLines,
 	});
-	const graphRoot = deps.getGraphRoot();
+	const resolvedGraphRoot = graph.root;
 	const title = t('Backlinks {0}', normalized.slice(0, 8));
 
 	if (config.backlinkPanelStyle === 'text') {
-		await showAsTextPanel(deps, report, title, graphRoot, config.backlinkItemsPerPage);
+		await showAsTextPanel(deps, report, title, resolvedGraphRoot, config.backlinkItemsPerPage);
 	} else {
-		showBacklinkPanelView(title, report, graphRoot, config.backlinkItemsPerPage, (path, line) =>
+		showBacklinkPanelView(title, report, resolvedGraphRoot, config.backlinkItemsPerPage, (path, line) =>
 			void openBacklinkAt(path, line),
 		);
 	}

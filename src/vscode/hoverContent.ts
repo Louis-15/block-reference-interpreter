@@ -45,8 +45,9 @@ export interface HoverContentConfig {
  * 而按钮已经就在悬停框最下方、鼠标稍微下移即可点击，
  * 再多一条需要记快捷键的路径反而多余。
  */
-function buildExpandLink(uuid: string): string {
-	return `[${t('Expand full text')}](command:blockReferenceInterpreter.expandBlockById?${encodeCommandArgs([uuid])})`;
+function buildExpandLink(uuid: string, graphRoot?: string): string {
+	const args = graphRoot ? [uuid, graphRoot] : [uuid];
+	return `[${t('Expand full text')}](command:blockReferenceInterpreter.expandBlockById?${encodeCommandArgs(args)})`;
 }
 
 /**
@@ -61,6 +62,7 @@ export function buildBlockHover(
 	index: GraphIndex,
 	uuid: string,
 	config: HoverContentConfig,
+	options: { graphRoot?: string; formatPath?: (absolutePath: string) => string } = {},
 ): vscode.MarkdownString {
 	const markdown = new vscode.MarkdownString();
 	markdown.isTrusted = true;
@@ -96,7 +98,9 @@ export function buildBlockHover(
 			markdown.appendMarkdown(`---\n\n${t('**Candidate {0} / {1}**', candidateIndex + 1, candidates.length)}\n\n`);
 		}
 
-		const sourcePath = vscode.workspace.asRelativePath(candidate.location.path, false).replace(/\\/g, '/');
+		const sourcePath = options.formatPath
+			? options.formatPath(candidate.location.path)
+			: vscode.workspace.asRelativePath(candidate.location.path, false).replace(/\\/g, '/');
 		const rawTitle = getBlockTitle(block.ownLines[0] ?? '');
 		const title = config.stripHeadingMarks ? stripHeadingMarks(rawTitle) : rawTitle;
 
@@ -127,7 +131,7 @@ export function buildBlockHover(
 
 		// 按钮放最后；前面刻意不写「已截断」提示——来源行已有总行数，
 		// 「展开全文」本身也说明了还有更多内容，再占一行不划算。
-		markdown.appendMarkdown(`\n${buildExpandLink(uuid)}`);
+		markdown.appendMarkdown(`\n${buildExpandLink(uuid, options.graphRoot)}`);
 	}
 
 	return markdown;

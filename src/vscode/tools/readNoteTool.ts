@@ -12,16 +12,19 @@ import * as vscode from 'vscode';
 
 import { parseMarkdown } from '../../core/blockParser';
 import { buildExpandedNoteWithBudget } from '../../core/expandNote';
-import type { GraphIndex } from '../../core/graphIndex';
+import { GraphIndex } from '../../core/graphIndex';
 import { resolveBlock } from '../../core/resolve';
+import type { GraphRegistry } from '../graphRegistry';
 import { readFileText, readConfig } from '../indexService';
 import { getBlockTitle, measureSubtree } from '../../core/render';
-import { normalizeFilePath, textResult, toDisplayPath, truncate } from './common';
+import { formatCrossGraphUuidHint, textResult, truncate } from './common';
 import { t } from '../../core/i18n';
 
 export interface ReadNoteInput {
-	/** 笔记文件路径；相对路径按图谱根解析。 */
+	/** 笔记文件路径；相对路径按已加载图谱解析。 */
 	filePath: string;
+	/** 可选：限定在指定图谱根目录（或唯一图谱名）内解析同名相对路径。 */
+	graphRoot?: string;
 	/**
 	 * 输出模式：
 	 * - `summary` 每个引用只给目标块首行 + 子块数，一次能看全所有引用
@@ -50,10 +53,18 @@ const tailReserveMargin = 600;
  *
  * @param detailed 是否附带子块数与字符数（summary 模式用）。
  */
-function describeReference(index: GraphIndex, uuid: string, detailed = false): string {
+function describeReference(
+	registry: GraphRegistry,
+	index: GraphIndex,
+	ownerRoot: string | undefined,
+	uuid: string,
+	detailed = false,
+): string {
 	const candidates = index.lookupBlocks(uuid);
 	if (candidates.length === 0) {
-		return t('⚠ The target block does not exist (it may have been deleted)');
+		const crossHint = formatCrossGraphUuidHint(registry, uuid, ownerRoot);
+		const missingText = t('⚠ The target block does not exist (it may have been deleted)');
+		return crossHint ? `${missingText} — ${crossHint}` : missingText;
 	}
 	const first = candidates[0];
 	if (!first) {
@@ -74,17 +85,13 @@ function describeReference(index: GraphIndex, uuid: string, detailed = false): s
 }
 
 export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
-	constructor(
-		private readonly getIndex: () => GraphIndex,
-		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
-	) {}
+	constructor(private readonly registry: GraphRegistry) {}
 
 	async invoke(
 		options: vscode.LanguageModelToolInvocationOptions<ReadNoteInput>,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		await this.ensureReady();
+		await this.registry.ensureReady();
 		if (token.isCancellationRequested) {
 			return textResult(t('(call cancelled)'));
 		}
@@ -96,14 +103,16 @@ export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
 			);
 		}
 
-		const graphRoot = this.getGraphRoot();
-		const absolutePath = normalizeFilePath(input.filePath, graphRoot);
+		const routed = this.registry.resolveFile(input.filePath, input.graphRoot);
+		if (routed.kind !== 'ok') {
+			return textResult(routed.message);
+		}
+		const { absolutePath, displayPath, handle, graphRoot } = routed;
 		const config = readConfig();
-		const index = this.getIndex();
+		// 展开与摘要严格只以所属图谱索引为准（跨库命中仅附加提示，绝不冒充本库可渲染引用）。
+		const index = handle?.index ?? new GraphIndex();
 		const mode = input.mode ?? 'expand';
 
-		// 如果这个文件正被打开且有未保存修改，优先用编辑器里的内容，
-		// 因为用户问的通常是「他现在看到的这一版」。
 		const content = await this.readContent(absolutePath);
 		if (content === undefined) {
 			return textResult(
@@ -113,7 +122,6 @@ export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
 		}
 
 		const parsed = parseMarkdown(absolutePath, content);
-		const displayPath = toDisplayPath(absolutePath, graphRoot);
 		const referenceCount = parsed.references.length;
 
 		/**
@@ -145,7 +153,12 @@ export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
 
 			const lines = parsed.references.map(
 				(hit) =>
-					t('- line {0} `{1}` {2}', hit.line + 1, hit.uuid, describeReference(index, hit.uuid, true)),
+					t(
+						'- line {0} `{1}` {2}',
+						hit.line + 1,
+						hit.uuid,
+						describeReference(this.registry, index, graphRoot, hit.uuid, true),
+					),
 			);
 			parts.push(t('## Block reference summary\n\n{0}', lines.join('\n')));
 
@@ -197,7 +210,13 @@ export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
 
 		if (shouldList) {
 			const listLines = parsed.references.map(
-				(hit) => t('- line {0} `{1}` {2}', hit.line + 1, hit.uuid, describeReference(index, hit.uuid)),
+				(hit) =>
+					t(
+						'- line {0} `{1}` {2}',
+						hit.line + 1,
+						hit.uuid,
+						describeReference(this.registry, index, graphRoot, hit.uuid),
+					),
 			);
 			parts.push(
 				listLines.length > 0
@@ -224,14 +243,19 @@ export class ReadNoteTool implements vscode.LanguageModelTool<ReadNoteInput> {
 					includeHeader: false,
 					fileName: displayPath,
 					maxChars: remainingBudget,
-					resolve: (uuid) =>
-						resolveBlock(index, uuid, {
+					resolve: (uuid) => {
+						const resolved = resolveBlock(index, uuid, {
 							includeChildren: input.includeChildren ?? true,
 							maxDepth: input.maxDepth ?? config.maxDepth,
 							// 单个块也给个上限，避免一篇笔记里有一个超大块就把预算吃光。
 							maxChars: Math.min(remainingBudget, 8000),
 							hideProperties: config.hideProperties,
-						}).text,
+						});
+						const crossHint = resolved.notFound
+							? formatCrossGraphUuidHint(this.registry, uuid, graphRoot)
+							: undefined;
+						return crossHint ? `${resolved.text}\n${crossHint}` : resolved.text;
+					},
 				},
 			);
 

@@ -10,10 +10,65 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 
 import { t } from '../../core/i18n';
+import type { GraphHandle, GraphRegistry } from '../graphRegistry';
 
 /** 把工具结果包成 VS Code 能识别的文本结果。 */
 export function textResult(text: string): vscode.LanguageModelToolResult {
 	return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(text)]);
+}
+
+/**
+ * 解析工具可选的 `graphRoot` 参数，返回待查询的图谱列表。
+ *
+ * - 未传 `graphRoot`：返回全部已加载图谱；
+ * - 传入 `graphRoot`：仅返回匹配的那个图谱；未加载时返回错误信息（含全部已加载图谱根）。
+ */
+export function resolveScopedGraphs(
+	registry: GraphRegistry,
+	graphRoot?: string,
+): { handles: GraphHandle[] } | { error: string } {
+	const cleaned = typeof graphRoot === 'string' ? graphRoot.trim() : '';
+	if (!cleaned) {
+		return { handles: registry.getAll() };
+	}
+	const scoped = registry.getByRoot(cleaned);
+	if (!scoped) {
+		const roots = registry.getAll().map((handle) => handle.root);
+		const rootListText = roots.length > 0 ? roots.join('\n  - ') : t('(not detected)');
+		return {
+			error: t(
+				'Graph root "{0}" is not loaded. Currently indexed graph roots:\n  - {1}',
+				cleaned,
+				rootListText,
+			),
+		};
+	}
+	return { handles: [scoped] };
+}
+
+/**
+ * 检查缺失的 UUID 是否存在于当前图谱之外的其他已加载图谱。
+ *
+ * 仅返回提示文案（不含正文），提醒 AI / 用户：Tine / Logseq 不会跨图谱渲染 `((uuid))`。
+ */
+export function formatCrossGraphUuidHint(
+	registry: GraphRegistry,
+	uuid: string,
+	excludeRoot?: string,
+): string | undefined {
+	if (!registry.isMultiGraph()) {
+		return undefined;
+	}
+	const others = registry.findUuidInOtherGraphs(uuid, excludeRoot);
+	if (others.length === 0) {
+		return undefined;
+	}
+	const names = others.map((handle) => handle.name).join(', ');
+	return t(
+		'Note: UUID `{0}` exists in another loaded graph ({1}). Tine / Logseq does not render cross-graph references.',
+		uuid,
+		names,
+	);
 }
 
 /**

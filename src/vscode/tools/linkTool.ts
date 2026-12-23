@@ -15,15 +15,16 @@
 import * as vscode from 'vscode';
 
 import { findDeepestBlockAtLine, parseMarkdown } from '../../core/blockParser';
-import type { GraphIndex } from '../../core/graphIndex';
 import { t } from '../../core/i18n';
 import { buildIdInsertionPlan } from '../../core/idInsertion';
+import { normalizeGraphKey } from '../../core/multiGraph';
 import { getBlockTitle } from '../../core/render';
 import { buildRefBlockPlan, type RefTargetEntry } from '../../core/refPlan';
 import type { ParsedFile } from '../../core/types';
 import { describeIdInsertionReject } from '../blockRefMessages';
-import { collectOpenMarkdownOverrides, collectTakenUuids, readCurrentText } from '../documentText';
-import { normalizeFilePath, textResult, toDisplayPath } from './common';
+import { collectOpenMarkdownOverrides, collectTakenUuidsAcrossGraphs, readCurrentText } from '../documentText';
+import type { GraphRegistry } from '../graphRegistry';
+import { textResult } from './common';
 
 /** 一个被引用的目标块。 */
 export interface LinkTargetInput {
@@ -54,6 +55,8 @@ export interface LinkDestinationInput {
 export interface LinkInput {
 	/** 目标笔记路径；`targets` 未单独给 filePath 时使用。 */
 	filePath?: string;
+	/** 可选：限定在指定图谱根目录（或唯一图谱名）内解析同名相对路径。 */
+	graphRoot?: string;
 	destination: LinkDestinationInput;
 	targets: LinkTargetInput[];
 }
@@ -69,22 +72,19 @@ interface PendingPatch {
 /** 解析并缓存同一个文件的文本，避免多目标重复读盘。 */
 interface LoadedFile {
 	absolutePath: string;
+	graphRoot: string | undefined;
 	parsed: ParsedFile;
 	displayPath: string;
 }
 
 export class LinkTool implements vscode.LanguageModelTool<LinkInput> {
-	constructor(
-		private readonly getIndex: () => GraphIndex,
-		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
-	) {}
+	constructor(private readonly registry: GraphRegistry) {}
 
 	async invoke(
 		options: vscode.LanguageModelToolInvocationOptions<LinkInput>,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		await this.ensureReady();
+		await this.registry.ensureReady();
 		if (token.isCancellationRequested) {
 			return textResult(t('(call cancelled)'));
 		}
@@ -102,11 +102,14 @@ export class LinkTool implements vscode.LanguageModelTool<LinkInput> {
 			);
 		}
 
-		const graphRoot = this.getGraphRoot();
 		const cache = new Map<string, LoadedFile>();
 
 		const load = async (rawPath: string): Promise<LoadedFile | string> => {
-			const absolutePath = normalizeFilePath(rawPath, graphRoot);
+			const routed = this.registry.resolveFile(rawPath, input.graphRoot);
+			if (routed.kind !== 'ok') {
+				return routed.message;
+			}
+			const { absolutePath, graphRoot, displayPath } = routed;
 			const cached = cache.get(absolutePath);
 			if (cached) {
 				return cached;
@@ -121,8 +124,9 @@ export class LinkTool implements vscode.LanguageModelTool<LinkInput> {
 			}
 			const loaded: LoadedFile = {
 				absolutePath,
+				graphRoot,
 				parsed: parseMarkdown(absolutePath, content),
-				displayPath: toDisplayPath(absolutePath, graphRoot),
+				displayPath,
 			};
 			cache.set(absolutePath, loaded);
 			return loaded;
@@ -196,7 +200,13 @@ export class LinkTool implements vscode.LanguageModelTool<LinkInput> {
 		}
 
 		const overrides = collectOpenMarkdownOverrides();
-		const taken = collectTakenUuids(this.getIndex(), { overrides });
+		const taken = collectTakenUuidsAcrossGraphs(
+			this.registry.getAll().map((handle) => handle.index),
+			{ overrides },
+		);
+		const destKey = destinationFile.graphRoot
+			? normalizeGraphKey(destinationFile.graphRoot)
+			: undefined;
 		const entries: RefTargetEntry[] = [];
 		const idPatches: PendingPatch[] = [];
 		const notes: string[] = [];
@@ -205,6 +215,17 @@ export class LinkTool implements vscode.LanguageModelTool<LinkInput> {
 			const targetFile = await load(target.filePath ?? input.filePath ?? destination.filePath);
 			if (typeof targetFile === 'string') {
 				return textResult(targetFile);
+			}
+			// 严禁跨图谱建立 `((uuid))` 引用：Tine / Logseq 原生不支持跨库渲染，写入会产生死链。
+			const targetKey = targetFile.graphRoot ? normalizeGraphKey(targetFile.graphRoot) : undefined;
+			if (destKey !== targetKey) {
+				return textResult(
+					t(
+						'Refused cross-graph link: destination ({0}) and target ({1}) belong to different graphs. Tine / Logseq does not support cross-graph `((uuid))` references, so writing it would create a dead link.',
+						destinationFile.displayPath,
+						targetFile.displayPath,
+					),
+				);
 			}
 			const located = locate(targetFile, target.line, target.expectedFirstLine);
 			if ('error' in located) {

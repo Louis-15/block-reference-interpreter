@@ -19,7 +19,7 @@ import * as vscode from 'vscode';
 import { parseMarkdown } from '../../core/blockParser';
 import { renderExpandHtml } from '../../core/expandHtml';
 import { buildBlockExpandView, buildNoteExpandView } from '../../core/expandView';
-import type { GraphIndex } from '../../core/graphIndex';
+import type { GraphHandle } from '../graphRegistry';
 import { readConfig } from '../indexService';
 import { getBlockTitle } from '../../core/render';
 import { locateReferenceAt } from '../../core/refLocator';
@@ -34,12 +34,58 @@ const EXPAND_VIEW_TYPE = 'blockReferenceInterpreter.expandPanel';
 
 /** 命令实现依赖的能力，集中传入便于测试与解耦。 */
 export interface CommandDeps {
-	getIndex: () => GraphIndex;
+	getForFile: (filePath: string) => GraphHandle | undefined;
+	getByRoot: (graphRoot: string) => GraphHandle | undefined;
+	getAll: () => GraphHandle[];
+	getActive: (preferredFilePath?: string) => GraphHandle | undefined;
+	formatDisplayPath: (absolutePath: string, graphRoot?: string) => string;
 	ensureReady: () => Promise<void>;
-	getGraphRoot: () => string | undefined;
 	log: (message: string) => void;
 	/** 只读虚拟文档提供者：反链的文本版面板仍用它。 */
 	contentProvider: ReadOnlyContentProvider;
+}
+
+/**
+ * 为按 UUID 操作的命令选择目标图谱：
+ * 1. 若调用方显式传入 `graphRoot`（如 hover/徽章链接），优先使用它；
+ * 2. 否则优先使用当前活动编辑器所属图谱；
+ * 3. 若首选图谱中既无该块定义也无引用，则回退遍历其余已加载图谱，防止手动输 UUID 时查空。
+ */
+export function resolveGraphForUuid(
+	deps: CommandDeps,
+	uuid: string,
+	preferredGraphRoot?: string,
+): GraphHandle | undefined {
+	if (preferredGraphRoot) {
+		const explicit = deps.getByRoot(preferredGraphRoot);
+		if (explicit) {
+			return explicit;
+		}
+	}
+
+	const active = deps.getActive();
+	if (active) {
+		if (
+			active.index.lookupBlocks(uuid).length > 0 ||
+			active.index.findBacklinks(uuid).length > 0
+		) {
+			return active;
+		}
+	}
+
+	for (const handle of deps.getAll()) {
+		if (handle === active) {
+			continue;
+		}
+		if (
+			handle.index.lookupBlocks(uuid).length > 0 ||
+			handle.index.findBacklinks(uuid).length > 0
+		) {
+			return handle;
+		}
+	}
+
+	return active;
 }
 
 /** 统一入口：打开一个展开面板。 */
@@ -72,6 +118,11 @@ export async function expandCurrentNote(deps: CommandDeps): Promise<void> {
 
 	await deps.ensureReady();
 	const document = editor.document;
+	const graph = deps.getForFile(document.uri.fsPath);
+	if (!graph) {
+		void vscode.window.showWarningMessage(t('This note is not in the indexed Tine graph.'));
+		return;
+	}
 	const parsed = parseMarkdown(document.uri.fsPath, document.getText());
 
 	if (parsed.references.length === 0) {
@@ -81,14 +132,14 @@ export async function expandCurrentNote(deps: CommandDeps): Promise<void> {
 
 	const config = readConfig();
 	const view = buildNoteExpandView(
-		deps.getIndex(),
+		graph.index,
 		{
 			path: document.uri.fsPath,
 			lines: parsed.lines,
 			references: parsed.references,
 		},
 		{
-			graphRoot: deps.getGraphRoot(),
+			graphRoot: graph.root,
 			maxDepth: config.maxDepth,
 			hideProperties: config.hideProperties,
 			stripHeading: config.renderStripHeadingMarks,
@@ -125,7 +176,10 @@ export async function expandBlockAtCursor(deps: CommandDeps): Promise<void> {
 		return;
 	}
 
-	await expandBlockById(deps, located.uuid);
+	const graphRoot = editor.document.uri.scheme === 'file'
+		? deps.getForFile(editor.document.uri.fsPath)?.root
+		: undefined;
+	await expandBlockById(deps, located.uuid, graphRoot);
 }
 
 /**
@@ -133,7 +187,11 @@ export async function expandBlockAtCursor(deps: CommandDeps): Promise<void> {
  *
  * @param uuid 可以带 `(( ))` 包裹，会被规范化
  */
-export async function expandBlockById(deps: CommandDeps, uuid?: string): Promise<void> {
+export async function expandBlockById(
+	deps: CommandDeps,
+	uuid?: string,
+	graphRoot?: string,
+): Promise<void> {
 	const raw = uuid ?? (await vscode.window.showInputBox({
 		title: t('Expand a block reference'),
 		prompt: t('Enter a block UUID (a (( )) wrapper is accepted)'),
@@ -152,9 +210,14 @@ export async function expandBlockById(deps: CommandDeps, uuid?: string): Promise
 	}
 
 	await deps.ensureReady();
+	const graph = resolveGraphForUuid(deps, normalized, graphRoot);
+	if (!graph) {
+		void vscode.window.showWarningMessage(t('This note is not in the indexed Tine graph.'));
+		return;
+	}
 	const config = readConfig();
-	const view = buildBlockExpandView(deps.getIndex(), normalized, {
-		graphRoot: deps.getGraphRoot(),
+	const view = buildBlockExpandView(graph.index, normalized, {
+		graphRoot: graph.root,
 		maxDepth: config.maxDepth,
 		hideProperties: config.hideProperties,
 		stripHeading: config.renderStripHeadingMarks,
@@ -179,16 +242,24 @@ export async function showBacklinksAtCursor(deps: CommandDeps): Promise<void> {
 	const position = editor?.selection.active;
 
 	let uuid: string | undefined;
+	let graphRoot: string | undefined;
 	if (editor && position) {
 		const lineText = editor.document.lineAt(position.line).text;
 		uuid = locateReferenceAt(lineText, position.character)?.uuid;
+		if (editor.document.uri.scheme === 'file') {
+			graphRoot = deps.getForFile(editor.document.uri.fsPath)?.root;
+		}
 	}
 
-	await showBacklinks(deps, uuid);
+	await showBacklinks(deps, uuid, graphRoot);
 }
 
 /** 命令：查看指定 UUID 的反向链接。 */
-export async function showBacklinks(deps: CommandDeps, uuid?: string): Promise<void> {
+export async function showBacklinks(
+	deps: CommandDeps,
+	uuid?: string,
+	graphRoot?: string,
+): Promise<void> {
 	let normalized = uuid ? normalizeUuid(uuid) : '';
 
 	if (!normalized) {
@@ -209,7 +280,12 @@ export async function showBacklinks(deps: CommandDeps, uuid?: string): Promise<v
 	}
 
 	await deps.ensureReady();
-	const index = deps.getIndex();
+	const graph = resolveGraphForUuid(deps, normalized, graphRoot);
+	if (!graph) {
+		void vscode.window.showWarningMessage(t('This note is not in the indexed Tine graph.'));
+		return;
+	}
+	const index = graph.index;
 	const entries = index.findBacklinks(normalized);
 	const definitions = index.lookupBlocks(normalized);
 
@@ -224,7 +300,7 @@ export async function showBacklinks(deps: CommandDeps, uuid?: string): Promise<v
 	}
 
 	const items: Array<vscode.QuickPickItem & { target?: vscode.Uri; line?: number }> = entries.map((entry) => {
-		const relative = vscode.workspace.asRelativePath(entry.path, false).replace(/\\/g, '/');
+		const relative = deps.formatDisplayPath(entry.path, graph.root);
 		const parsed = index.getParsedFile(entry.path);
 		const block = parsed && entry.blockIndex >= 0 ? parsed.blocks[entry.blockIndex] : undefined;
 		const context = block ? getBlockTitle(block.ownLines[0] ?? '') : entry.lineText.trim();

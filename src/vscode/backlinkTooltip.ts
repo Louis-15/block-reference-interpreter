@@ -52,10 +52,13 @@ function refLink(text: string, path: string, line: number): string {
  * 每行页面名都是链接，点击直接打开笔记并跳到引用那一行——
  * 比「先开面板再找」少一步操作。
  */
-export function buildAnchorTooltip(anchor: {
-	tooltip: BacklinkTooltipData;
-	uuid: string;
-}): vscode.MarkdownString {
+export function buildAnchorTooltip(
+	anchor: {
+		tooltip: BacklinkTooltipData;
+		uuid: string;
+	},
+	graphRoot?: string,
+): vscode.MarkdownString {
 	const data = anchor.tooltip;
 	const md = new vscode.MarkdownString(undefined, true);
 
@@ -91,8 +94,9 @@ export function buildAnchorTooltip(anchor: {
 		md.appendMarkdown(`${t('- {0} more pages not listed', data.remaining)}\n`);
 	}
 
+	const panelArgs = graphRoot ? [anchor.uuid, graphRoot] : [anchor.uuid];
 	md.appendMarkdown(
-		`\n[${t('Open the full backlinks panel')}](command:${SHOW_BACKLINKS_PANEL_COMMAND}?${encodeArgs([anchor.uuid])})`,
+		`\n[${t('Open the full backlinks panel')}](command:${SHOW_BACKLINKS_PANEL_COMMAND}?${encodeArgs(panelArgs)})`,
 	);
 
 	return md;

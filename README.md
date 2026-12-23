@@ -117,6 +117,8 @@ Three things must be right:
 
 The instructions impose five rules: always call `#blockRef` on a block reference; prefer `#blockNote` over plain file reads; use `#blockBacklinks` for reverse lookups; use `mode: "list"` first when a note has many references; and never invent content when a tool reports "not found".
 
+> **After upgrading the extension**, update the instructions file in your vault manually — extension upgrades never touch vault files. Open it and confirm it contains `## 五、写笔记时如何生成块引用`, `## 六、最短路径：不要自己加验证`, and `## 七、多图谱工作区使用规则`. If any section is missing, re-download `notebook-instructions.zip` and overwrite it.
+
 ## Part 3 · Verifying the installation
 
 Work through these six checks in order.
@@ -155,6 +157,8 @@ The same log line breaks the index cost into stages, so you can tell I/O from pa
 | `#blockCheck` | Audit `id::` placement, dangling references, duplicate UUIDs, malformed references, and references with no preceding space |
 
 Reading and auditing tools are memory-only. `#blockLink` and `#blockMakeRef` return text; the AI applies it with its own editing tool, which keeps Copilot's accept/reject step in the loop.
+
+In multi-root workspaces, all tools except `#blockNewId` accept an optional `graphRoot` parameter (a graph root path or unique graph name) to scope queries or disambiguate identical relative paths across graphs. Cross-graph searches prefix hits with `[graph-name]` (with automatic parent-folder disambiguation when names collide); cross-graph links are rejected by `#blockLink`, and missing UUIDs found in another graph show a hint without rendering across graphs.
 
 `#blockLink` is the fast path: the whole `find → makeRef → write reference` chain collapses into one call (plus one `#blockCheck`). A typical "reference two blocks" task finishes in four tool calls, and the leading space that Tine / Logseq require before `((uuid))` is inserted by the tool, so it cannot be forgotten.
 
@@ -290,7 +294,7 @@ Two differences are unavoidable: the count sits at the end of the line rather th
 
 ### 4.7 Commands
 
-All twelve commands live under "Block Reference:" in the command palette: expand current note, expand reference at cursor, expand block by UUID, show backlinks for reference at cursor, show backlinks for block, open backlinks panel, copy reference to current block, copy embed to current block, insert soft line break inside the block, enter (create a sibling block), rebuild index, select Tine graph directory, show log.
+All thirteen commands live under "Block Reference:" in the command palette: expand current note, expand reference at cursor, expand block by UUID, show backlinks for reference at cursor, show backlinks for block, open backlinks panel, copy reference to current block, copy embed to current block, insert soft line break inside the block, enter (create a sibling block), rebuild index, select Tine graph directory, show log.
 
 "Copy reference / embed to current block" behaves like Tine's *Copy block reference*: if the block has no `id::`, one is inserted, the note is saved, and `((uuid))` or `{{embed ((uuid))}}` is placed on the clipboard.
 
@@ -307,7 +311,7 @@ Both are scoped with `editorTextFocus && editorLangId == markdown`, so **pressin
 
 ### 4.8 Graph detection and index maintenance
 
-Opening a folder that contains both `pages/` and `logseq/` triggers automatic detection — no configuration. Detection also accepts `logseq/config.edn` or `.tine-trash/`, and searches up to ten levels, so opening a subfolder works too.
+Opening a folder that contains both `pages/` and `logseq/` triggers automatic detection — no configuration. Detection also accepts `logseq/config.edn` or `.tine-trash/`, and searches up to ten levels, so opening a subfolder works too. **Multi-root workspaces** automatically index every detected graph in parallel, merged and deduplicated with any paths in `tineBlockRef.graphRoots` / `tineBlockRef.graphRoot`; when two graph folders share the same basename, display labels include parent directories automatically.
 
 The index updates automatically on: vault open, edits in Tine, saves in VS Code, **unsaved edits** (250 ms after you stop typing), file creation/deletion, external changes such as a git checkout, and setting changes.
 
@@ -335,7 +339,7 @@ There is exactly one write path, and you trigger it yourself: **Block Reference:
 
 ### 5.5 Known limitations
 
-Only `pages/` and `journals/` are indexed. Backlink badge position and panel placement differ from Tine for the reasons above. Badges depend on `editor.inlayHints.enabled`. The expanded view has no Ctrl+F (use the webview's own find). With several vaults open only one is indexed. Dangling references and duplicate IDs are reported explicitly rather than silently.
+Only `pages/` and `journals/` are indexed. Backlink badge position and panel placement differ from Tine for the reasons above. Badges depend on `editor.inlayHints.enabled`. The expanded view has no Ctrl+F (use the webview's own find). **Multi-root workspaces** index all opened graphs in parallel (with `[graph-name]` prefixes and automatic parent-folder disambiguation when folder names collide); cross-graph `((uuid))` links are still rejected because Tine / Logseq does not render them across graphs. Dangling references and duplicate IDs are reported explicitly rather than silently.
 
 **Whole-note expansion is capped by a 20,000-character budget.** A reference-dense note (34 references, 89k characters) will not fit and only part of it gets expanded. Use the outline + line-range path, or `summary` mode, when you need the full picture.
 
@@ -345,10 +349,12 @@ In `replace` inline-rendering mode the original UUID is compressed to zero width
 
 ### 5.6 Settings
 
-See the settings page (search `tineBlockRef`). Every setting is documented inline. The two that affect editing:
+See the settings page (search `tineBlockRef`). Every setting is documented inline. Key settings for multi-graph indexing and editing:
 
 | Setting | Default | Effect |
 |---|---|---|
+| `tineBlockRef.graphRoot` | auto | Optional single graph root (legacy compatible), merged with auto-detected workspace folders (deduplicated) |
+| `tineBlockRef.graphRoots` | `[]` | Optional list of Tine graph root directories, merged with auto-detected workspace folders (deduplicated) |
 | `tineBlockRef.inlineRender.mode` | `activeLine` | `activeLine` reveals the raw UUID on the cursor line / `replace` always hides it / `append` keeps it visible and appends the title |
 | `tineBlockRef.enterSplitBlock` | `true` | Enter splits blocks and Shift+Enter inserts a soft line break inside the Tine graph |
 
@@ -361,7 +367,7 @@ npm test           # unit tests + real-vault smoke tests
 npm run typecheck
 ```
 
-Parsing logic lives in `src/core/` and deliberately does not import `vscode`, so all 551 tests run in plain Node. See [AGENTS.md](https://github.com/Louis-15/block-reference-interpreter/blob/main/AGENTS.md) for architecture notes, publishing flow and platform pitfalls.
+Parsing logic lives in `src/core/` and deliberately does not import `vscode`, so all 578 tests run in plain Node. See [AGENTS.md](https://github.com/Louis-15/block-reference-interpreter/blob/main/AGENTS.md) for architecture notes, publishing flow and platform pitfalls.
 
 ---
 
@@ -548,7 +554,7 @@ https://github.com/Louis-15/block-reference-interpreter/releases/latest/download
 ```yaml
 ---
 name: '块引用：读取与生成'
-description: '读或写 Tine/Logseq 笔记时使用。读：遇到 ((uuid)) 必须调用 #blockRef 展开真实内容；写：新建块用 #blockNewId，补 ID 用 #blockFind + #blockMakeRef，写完用 #blockCheck 校验。'
+description: '读或写 Tine/Logseq 笔记时使用。读笔记的顺序：先用 #blockFind(outline:true) 看目录定位，再用 #blockRef(filePath+行范围) 精读；#blockNote 只在确需全貌时用。遇到 ((uuid)) 用 #blockRef 展开。写：新建块用 #blockNewId 生成 id::，给已有块补 ID 用 #blockFind + #blockMakeRef，写完用 #blockCheck 校验。包含大纲格式规则（块内软换行 vs 子块）。'
 applyTo: '**'
 ---
 ```
@@ -561,7 +567,7 @@ applyTo: '**'
 
 从 0.4.x 升级到 0.5.0 及以上时，旧指令文件只讲「怎么读块引用」，没有「怎么生成块引用」的规则。若不替换，AI 仍然不会调用 `#blockNewId` / `#blockFind` / `#blockLink` / `#blockMakeRef` / `#blockCheck`，表现为「装了新版本但 AI 还是不会写块引用」。
 
-判断当前文件是否为新版：用文本编辑器打开，看是否有 `## 五、写笔记时如何生成块引用` 这一节。0.5.2 起还应包含 `## 六、最短路径：不要自己加验证`。缺任何一节都说明是旧版，按上面「文件来源」重新下载覆盖即可。
+判断当前文件是否为新版：用文本编辑器打开，看是否有 `## 五、写笔记时如何生成块引用`、`## 六、最短路径：不要自己加验证` 和 `## 七、多图谱工作区使用规则`。缺任何一节都说明是旧版，按上面「文件来源」重新下载覆盖即可。
 
 覆盖前注意：如果你曾在旧文件里加过自己的规则，请先把那些规则摘出来，覆盖后重新补进去。
 
@@ -617,7 +623,7 @@ code --list-extensions --show-versions | Select-String block-reference
 
 1. 打开「块引用：显示日志」，确认是否记录了 `[索引] 图谱根目录：...`。
    - **无此行** —— 未探测到笔记库。请确认打开的是**文件夹**而非单个文件，且该文件夹下同时存在 `pages/` 与 `logseq/`。
-   - **有此行但文件数为 0** —— 路径正确但未匹配到笔记。检查 `tineBlockRef.graphRoot` 是否指向已失效的路径。
+   - **有此行但文件数为 0** —— 路径正确但未匹配到笔记。检查 `tineBlockRef.graphRoot` / `tineBlockRef.graphRoots` 是否指向已失效的路径（失效的显式路径会在日志中记警告并被跳过，不会阻塞其他有效图谱）。
 2. 若仍未解决，执行 **块引用：选择 Tine 图谱目录** 手动指定一次。
 
 > **「重建索引」无法解决探测失败**。该命令仅重新扫描当前图谱目录；目录本身未正确识别时，重建多少次结果都是 0 个文件。
@@ -628,7 +634,7 @@ code --list-extensions --show-versions | Select-String block-reference
 
 `Ctrl+Shift+P` → **Chat: Open Customizations** → 展开 **Instructions** → **Workspace**。
 
-**预期结果**：列表中显示一条名为「块引用必须展开」的指令。
+**预期结果**：列表中显示一条名为「块引用：读取与生成」的指令。
 
 若该处为空，说明路径或文件名不正确，请回到 [2.2 步骤二](#22-步骤二配置笔记库指令)逐项核对。
 
@@ -668,7 +674,7 @@ code --list-extensions --show-versions | Select-String block-reference
 
 ## 4.1 AI 工具
 
-安装插件并重载窗口后，Copilot Chat 的 agent 模式会自动获得七个工具。读取与校验类工具仅在内存中计算，**不会创建或修改任何文件**；补丁类工具只返回文本，由 AI 用自己的编辑工具落盘。
+安装插件并重载窗口后，Copilot Chat 的 agent 模式会自动获得八个工具。读取与校验类工具仅在内存中计算，**不会创建或修改任何文件**；补丁类工具只返回文本，由 AI 用自己的编辑工具落盘。
 
 | `#` 引用名 | 用途 |
 |---|---|
@@ -680,6 +686,8 @@ code --list-extensions --show-versions | Select-String block-reference
 | `#blockLink` | 一次调用把若干已有块引用进笔记：补缺失的 `id::`、算好引用块的位置与缩进，一次性给出全部补丁 |
 | `#blockMakeRef` | 为没有 `id::` 的块生成精确补丁（`oldText` / `newText` + unified diff） |
 | `#blockCheck` | 校验 `id::` 位置、悬空引用、重复 UUID、畸形引用，以及引用前缺少空格 |
+
+多图谱工作区下，除 `#blockNewId` 外的 7 个工具都支持可选参数 `graphRoot`（传入图谱根目录路径或唯一图谱名），用于限定查询范围或消歧不同图谱下的同名相对路径。跨图谱查询结果会附带 `[图谱名]` 前缀（同名文件夹自动附带父目录消歧）；`#blockLink` 会拒绝跨图谱链接以防死链；展开与审计只以所属图谱为准，若缺失 UUID 存在于其他图谱会给出提示但不跨库渲染。
 
 ### 读笔记：不要一上来就展开整篇
 
@@ -711,7 +719,7 @@ code --list-extensions --show-versions | Select-String block-reference
 
 | mode | 输出内容 | 适用场景 |
 |---|---|---|
-| `summary` | 每处引用的目标首行 + 子块数 + 字符数 | **想扫一遍「这篇引用了什么」**。约 93 字符/处，永远不会被预算截断 |
+| `summary` | 每处引用的目标首行 + 子块数 + 字符数 | **想扫一遍「这篇引用了什么」**。约 93 字符/处，常规笔记远低于输出预算；若引用极多触及上限，会明确告知只显示了前 N 条 |
 | `expand`（默认） | 完整就地展开 | 确实需要全貌，且引用不多 |
 | `list` | 仅返回清单（行号 + UUID + 目标块首行） | 只需要 UUID |
 | `both` | 清单与展开内容 | 两者均需 |
@@ -1144,7 +1152,7 @@ AI 会调用 `#blockBacklinks`，获得与面板**完全相同**的分组、排�
 
 ### 同时打开多个笔记库
 
-仅索引**一个**：优先当前打开文件所属的图谱，其次为第一个工作区文件夹。需要更换时使用手动指定命令。
+会**自动并行索引全部图谱**（包括自动探测到的工作区文件夹，以及 `tineBlockRef.graphRoots` / `tineBlockRef.graphRoot` 中显式配置的有效目录，自动合并去重）。同名图谱文件夹会自动附带父目录作为区分前缀（如 `[work/notes]`）。跨图谱的 `((uuid))` 受 Tine / Logseq 原生限制不能互相渲染，因此行内渲染、悬停、反链、展开和审计都严格按所属图谱隔离，`#blockLink` 会拒绝跨图谱链接。
 
 ## 4.9 索引更新时机
 
@@ -1225,7 +1233,7 @@ AI 会调用 `#blockBacklinks`，获得与面板**完全相同**的分组、排�
 - 反链徽章依赖 `editor.inlayHints.enabled`；关闭后徽章消失且无提示（将 `backlinks.style` 改为 `lens` 可绕过）。
 - 展开全文仅提供网页版，不支持 Ctrl+F 查找（网页内可使用浏览器自带的查找功能）。反链面板可通过 `backlinks.panel = text` 切回可查找的文本版。
 - **整篇展开有 2 万字符预算**：一篇引用密集的笔记（如 34 处引用、8.9 万字符）展开后会远超预算，只能展开一部分。需要完整内容时改用「目录 + 按行精读」，或用 `summary` 模式先看各引用规模。
-- 同时打开多个笔记库时仅索引其中一个（当前文件所属者优先，其次为第一个工作区文件夹）。需要切换时使用「块引用：选择 Tine 图谱目录」。
+- 同时打开多个笔记库时，扩展会**自动并行索引全部图谱**并在结果中附带 `[图谱名]` 前缀（同名文件夹自动附带父目录消歧，如 `[work/notes]`）。跨图谱的 `((uuid))` 仍受 Tine / Logseq 原生限制不能互相渲染，因此 `#blockLink` 会拒绝跨图谱链接，审计与展开只以所属图谱为准（跨库命中时额外提示）。需要限定查询某个图谱或在同名相对路径间消歧时，可传可选参数 `graphRoot` 或绝对路径。
 - 悬空引用（目标块已被删除）会明确标注为「未找到」，不会静默失败。
 - 重复 ID（同一 UUID 出现在多个文件）会列出全部候选并提示歧义。
 - **页面名优先取前言的 `title::`**，没有时退回文件名，与 Tine 一致。块内部的 `title::` 属于那个块，不会被当成页面名。
@@ -1240,7 +1248,8 @@ AI 会调用 `#blockBacklinks`，获得与面板**完全相同**的分组、排�
 | 配置 | 默认值 | 说明 |
 |---|---|---|
 | `tineBlockRef.language` | `auto` | 运行时文案语言：`auto` 跟随 VS Code / `en` 英文 / `zh-cn` 简体中文。命令标题与设置项名称始终跟随 VS Code 界面语言 |
-| `tineBlockRef.graphRoot` | 自动探测 | 图谱根目录 |
+| `tineBlockRef.graphRoot` | 自动探测 | 单个图谱根目录（向后兼容；会与工作区自动探测结果合并去重） |
+| `tineBlockRef.graphRoots` | `[]` | 可选的多个图谱根目录列表（会与工作区自动探测结果合并去重） |
 | `tineBlockRef.include` | `pages/**/*.md`, `journals/**/*.md` | 参与索引的文件 |
 | `tineBlockRef.exclude` | `logseq/**`, `.tine-trash/**` 等 | 排除的路径 |
 | `tineBlockRef.maxDepth` | `3` | 嵌套引用展开层数 |
@@ -1279,8 +1288,8 @@ npm run typecheck  # 类型检查
 ## 目录结构
 
 ```
-src/core/       纯解析层（块树、引用扫描、索引、笔记目录、按行切片、反链报告、渲染、图谱探测与路径匹配），不依赖 vscode
-src/vscode/     VS Code 适配层（工具、命令、悬停、行内渲染、反链徽章与面板、配置读取、文件系统适配、防抖与变更重放）
+src/core/       纯解析层（块树、引用扫描、索引、笔记目录、按行切片、反链报告、渲染、图谱探测、多图谱路径与路由），不依赖 vscode
+src/vscode/     VS Code 适配层（多图谱注册表、单图谱索引、工具、命令、悬停、行内渲染、反链徽章与面板、配置读取、文件系统适配、防抖与变更重放）
 src/test/       单元测试与真实笔记库冒烟测试
 templates/      分发给用户的模板文件（笔记库指令）
 docs/           开发者内部文档（已 gitignore，不对外发布）

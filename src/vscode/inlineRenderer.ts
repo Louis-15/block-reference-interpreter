@@ -24,8 +24,7 @@ import * as vscode from 'vscode';
 
 import { splitLines } from '../core/blockParser';
 import { t } from '../core/i18n';
-import type { GraphIndex } from '../core/graphIndex';
-import { detectGraphRoot, isGraphContentFile, nodePathProbe } from '../core/graphLocator';
+import { isGraphContentFile } from '../core/graphLocator';
 import {
 	modeDependsOnSelection,
 	planInlineDecorations,
@@ -33,6 +32,7 @@ import {
 } from '../core/inlineDecoration';
 import { scanReferences } from '../core/refScanner';
 import type { ReferenceHit } from '../core/types';
+import type { GraphHandle } from './graphRegistry';
 import { getInlineTitle } from './hoverContent';
 import { readConfig } from './indexService';
 /** 文档改动后的防抖时长：连续输入时只在停下来之后重渲染一次。 */
@@ -58,9 +58,8 @@ export class BlockReferenceInlineRenderer implements vscode.Disposable {
 	private disposed = false;
 
 	constructor(
-		private readonly getIndex: () => GraphIndex,
+		private readonly getGraphForFile: (filePath: string) => GraphHandle | undefined,
 		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
 		private readonly log: (message: string) => void,
 		private readonly onDidIndexChange?: vscode.Event<void>,
 	) {
@@ -222,7 +221,12 @@ export class BlockReferenceInlineRenderer implements vscode.Disposable {
 			this.clear(editor);
 			return;
 		}
-		const index = this.getIndex();
+		const graph = this.getGraphForFile(document.uri.fsPath);
+		if (!graph) {
+			this.clear(editor);
+			return;
+		}
+		const index = graph.index;
 		const items: InlineRenderItem[] = [];
 
 		for (const hit of references) {
@@ -263,7 +267,7 @@ export class BlockReferenceInlineRenderer implements vscode.Disposable {
 			// 未保存的新文档（untitled）也允许渲染的话，路径判断会失败，直接跳过。
 			return false;
 		}
-		const graphRoot = this.getGraphRoot() ?? detectGraphRoot(document.uri.fsPath, nodePathProbe) ?? undefined;
+		const graphRoot = this.getGraphForFile(document.uri.fsPath)?.root;
 		if (!graphRoot) {
 			return false;
 		}

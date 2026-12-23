@@ -15,12 +15,19 @@ import * as vscode from 'vscode';
 
 import { parseMarkdown } from '../../core/blockParser';
 import { buildExpandedNoteWithBudget } from '../../core/expandNote';
-import type { GraphIndex } from '../../core/graphIndex';
+import { GraphIndex } from '../../core/graphIndex';
 import { sliceLines } from '../../core/lineSlice';
 import { resolveBlock, resolveBlocks } from '../../core/resolve';
+import type { GraphRegistry } from '../graphRegistry';
 import { readConfig } from '../indexService';
 import { readCurrentText } from '../documentText';
-import { normalizeFilePath, normalizeUuid, textResult, toDisplayPath, truncate } from './common';
+import {
+	formatCrossGraphUuidHint,
+	normalizeUuid,
+	resolveScopedGraphs,
+	textResult,
+	truncate,
+} from './common';
 import { t } from '../../core/i18n';
 
 export interface ReadBlockInput {
@@ -28,11 +35,10 @@ export interface ReadBlockInput {
 	blockIds?: string[];
 	/**
 	 * 按行范围读取某篇笔记的片段（与 blockIds 二选一）。
-	 *
-	 * 配合 `#blockFind` 的 `outline` 模式使用：目录给出「行 91–119」，
-	 * 直接把这个范围传进来就能只读那一节，范围内的块引用照常展开。
 	 */
 	filePath?: string;
+	/** 可选：限定在指定图谱根目录（或唯一图谱名）内查询或消歧同名相对路径。 */
+	graphRoot?: string;
 	/** 起始行（1-based，含）。仅在给了 filePath 时生效。 */
 	startLine?: number;
 	/** 结束行（1-based，含）。省略时读到文件末尾。 */
@@ -46,17 +52,13 @@ export interface ReadBlockInput {
 }
 
 export class ReadBlockTool implements vscode.LanguageModelTool<ReadBlockInput> {
-	constructor(
-		private readonly getIndex: () => GraphIndex,
-		private readonly ensureReady: () => Promise<void>,
-		private readonly getGraphRoot: () => string | undefined,
-	) {}
+	constructor(private readonly registry: GraphRegistry) {}
 
 	async invoke(
 		options: vscode.LanguageModelToolInvocationOptions<ReadBlockInput>,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		await this.ensureReady();
+		await this.registry.ensureReady();
 		if (token.isCancellationRequested) {
 			return textResult(t('(call cancelled)'));
 		}
@@ -84,20 +86,85 @@ export class ReadBlockTool implements vscode.LanguageModelTool<ReadBlockInput> {
 			);
 		}
 
-		const config = readConfig();
-		const index = this.getIndex();
+		const scoped = resolveScopedGraphs(this.registry, input.graphRoot);
+		if ('error' in scoped) {
+			return textResult(scoped.error);
+		}
+		const handles = scoped.handles;
+		if (handles.length === 0) {
+			return textResult(t('No Tine graph is currently indexed.'));
+		}
 
-		const results = resolveBlocks(index, uuids, {
+		const config = readConfig();
+		const multiGraph = this.registry.isMultiGraph();
+		const resolveOptions = {
 			includeChildren: input.includeChildren ?? true,
 			compact: input.compact ?? false,
 			maxDepth: input.maxDepth ?? config.maxDepth,
 			maxChars: config.maxOutputChars,
 			hideProperties: config.hideProperties,
-		});
+		};
 
-		const sections = results.map((result) => result.text);
-		const missing = results.filter((result) => result.notFound).map((result) => result.uuid);
-		const ambiguous = results.filter((result) => result.duplicateCount > 0).map((result) => result.uuid);
+		const sections: string[] = [];
+		const missing: string[] = [];
+		const ambiguous: string[] = [];
+		let truncated = false;
+
+		if (handles.length === 1) {
+			const only = handles[0]!;
+			const results = resolveBlocks(only.index, uuids, resolveOptions);
+			for (const result of results) {
+				const crossHint = result.notFound
+					? formatCrossGraphUuidHint(this.registry, result.uuid, only.root)
+					: undefined;
+				sections.push(crossHint ? `${result.text}\n\n${crossHint}` : result.text);
+				if (result.notFound) {
+					missing.push(result.uuid);
+				}
+				if (result.duplicateCount > 0) {
+					ambiguous.push(result.uuid);
+				}
+				if (result.truncated) {
+					truncated = true;
+				}
+			}
+		} else {
+			// 多图谱联合查询：按每个 UUID 遍历全部已加载图谱，并标注来源图谱名称。
+			let remainingBudget = config.maxOutputChars;
+			for (const uuid of uuids) {
+				if (remainingBudget <= 0) {
+					sections.push(t('(output budget for this call is exhausted; this UUID was not resolved)'));
+					truncated = true;
+					continue;
+				}
+				const matches = handles.filter((handle) => handle.index.lookupBlocks(uuid).length > 0);
+				if (matches.length === 0) {
+					missing.push(uuid);
+					const fallback = resolveBlock(handles[0]!.index, uuid, { ...resolveOptions, maxChars: remainingBudget });
+					sections.push(fallback.text);
+					continue;
+				}
+				if (matches.length > 1) {
+					ambiguous.push(uuid);
+				}
+				for (const handle of matches) {
+					if (remainingBudget <= 0) {
+						truncated = true;
+						break;
+					}
+					const result = resolveBlock(handle.index, uuid, { ...resolveOptions, maxChars: remainingBudget });
+					const prefix = multiGraph ? `**[${handle.name}]**\n` : '';
+					sections.push(`${prefix}${result.text}`);
+					remainingBudget -= result.text.length;
+					if (result.duplicateCount > 0 && !ambiguous.includes(uuid)) {
+						ambiguous.push(uuid);
+					}
+					if (result.truncated) {
+						truncated = true;
+					}
+				}
+			}
+		}
 
 		const summary: string[] = [t('Read {0} blocks.', uuids.length)];
 		if (missing.length > 0) {
@@ -114,7 +181,7 @@ export class ReadBlockTool implements vscode.LanguageModelTool<ReadBlockInput> {
 				),
 			);
 		}
-		if (results.some((result) => result.truncated)) {
+		if (truncated) {
 			summary.push(
 				t('Part of the output was truncated to fit the character budget. For the full content, use a smaller batch or compact mode.'),
 			);
@@ -155,9 +222,11 @@ export class ReadBlockTool implements vscode.LanguageModelTool<ReadBlockInput> {
 		input: ReadBlockInput,
 		token: vscode.CancellationToken,
 	): Promise<vscode.LanguageModelToolResult> {
-		const graphRoot = this.getGraphRoot();
-		const absolutePath = normalizeFilePath(input.filePath ?? '', graphRoot);
-		const displayPath = toDisplayPath(absolutePath, graphRoot);
+		const routed = this.registry.resolveFile(input.filePath ?? '', input.graphRoot);
+		if (routed.kind !== 'ok') {
+			return textResult(routed.message);
+		}
+		const { absolutePath, displayPath, handle } = routed;
 
 		const content = await readCurrentText(absolutePath);
 		if (content === undefined) {
@@ -208,19 +277,25 @@ export class ReadBlockTool implements vscode.LanguageModelTool<ReadBlockInput> {
 			return textResult(t('(call cancelled)'));
 		}
 
-		const index = this.getIndex();
+		// 范围内 `((uuid))` 严格只以所属图谱索引展开；跨库命中仅额外提示不渲染。
+		const index = handle?.index ?? new GraphIndex();
 		const expandResult = buildExpandedNoteWithBudget(
 			{ lines: slice.lines, references: slice.references },
 			{
 				includeHeader: false,
 				maxChars: config.maxOutputChars,
-				resolve: (uuid) =>
-					resolveBlock(index, uuid, {
+				resolve: (uuid) => {
+					const resolved = resolveBlock(index, uuid, {
 						includeChildren: input.includeChildren ?? true,
 						maxDepth: input.maxDepth ?? config.maxDepth,
 						maxChars: Math.min(config.maxOutputChars, 8000),
 						hideProperties: config.hideProperties,
-					}).text,
+					});
+					const crossHint = resolved.notFound
+						? formatCrossGraphUuidHint(this.registry, uuid, handle?.root)
+						: undefined;
+					return crossHint ? `${resolved.text}\n${crossHint}` : resolved.text;
+				},
 			},
 		);
 

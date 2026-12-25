@@ -59,7 +59,7 @@ VS Code 宿主。往 core 里塞 `vscode` 依赖会一次性摧毁这个能力�
 | 多图谱路径、归属判定与同名消歧 | `core/multiGraph.ts` |
 | 多图谱文件路由与选择器消歧 | `core/graphFileRouter.ts` |
 | 多图谱编排、全局监听与串行化同步 | `vscode/graphRegistry.ts` |
-| 跨笔记标签、目录树与概念桥梁检索（纯 core） | `core/pageTags.ts` + `core/outlineListTree.ts` + `core/tagLint.ts` + `core/noteSignals.ts` + `core/noteLinks.ts` + `core/mocIndex.ts` + `core/mocScoring.ts` + `core/noteSearchTypes.ts` + `core/noteSearchScoring.ts` + `core/noteSearchMoc.ts` + `core/noteSearch.ts` + `core/noteSearchRender.ts` |
+| 跨笔记标签、目录树与概念桥梁检索（纯 core） | `core/pageTags.ts` + `core/outlineListTree.ts` + `core/tagLint.ts` + `core/noteSignals.ts` + `core/noteLinks.ts` + `core/mocIndex.ts` + `core/mocScoring.ts` + `core/noteSearchTypes.ts` + `core/noteSearchScoring.ts` + `core/noteSearchMoc.ts` + `core/noteSearch.ts` + `core/noteSearchRender.ts`（其中概念桥梁统一涵盖未建页 ≥1 引用、纯空/仅 `tags::` 占位页 ≥1 引用，以及有效正文 ≤150 字且被 ≥3 篇引用的短页，排除已登记 MOC 目录页） |
 | 配置树读取与跨笔记检索工具适配 | `vscode/assistantFiles.ts` + `vscode/tools/tagListTool.ts` + `vscode/tools/noteFindTool.ts` |
 | 重建期间的变更排队 | `core/pendingChanges.ts` + `vscode/indexReplay.ts` |
 | 编辑器防抖与关闭回滚 | `vscode/documentDebouncer.ts` |
@@ -344,7 +344,8 @@ watcher 或编辑器防抖直接 `updateFile`，数据会先写进索引、随�
 
 当前超 400 行警戒线或压线的文件：`src/vscode/graphRegistry.ts`（**492 行**，已将纯路由决策拆至 `src/core/graphFileRouter.ts`；若继续增长可再拆汇总通知与分图谱日志）、
 `src/core/backlinkHtml.ts`（**454 行**，超 400 行警戒线）、
-`src/vscode/inlineRenderer.ts`（**398 行**，紧贴警戒线）。
+`src/vscode/inlineRenderer.ts`（**398 行**，紧贴警戒线）、
+`src/core/noteSearchRender.ts`（**395 行**，紧贴警戒线；后续继续扩展时建议按 `#tagList` 与 `#noteFind` 渲染拆成两个文件）。
 新功能另开文件；要往这些文件里加逻辑时，先提出拆分方案再动手。
 拆分时同步拆对应的 `src/test/*.test.ts`，保持覆盖率不变。
 
@@ -370,7 +371,7 @@ watcher 或编辑器防抖直接 `updateFile`，数据会先写进索引、随�
 本地 zip 仍是两个版本前的情况，用户解压后拿到的是旧规则。
 
 **指令文件装在用户笔记库里，扩展升级不会更新它。** 改了模板必须提醒用户重新
-解压覆盖；判断依据是文件里有没有最新章节标题。这条要写进 CHANGELOG 与
+解压覆盖；判断依据是文件里有没有最新章节标题（当前为 `## 八、跨笔记检索（3 步漏斗）`）。这条要写进 CHANGELOG 与
 README 的升级说明，否则用户会以为「装了新版本但 AI 不会用」是插件坏了。
 
 模板内容有三条硬性要求，改动时不能丢：

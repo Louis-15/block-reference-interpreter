@@ -53,7 +53,7 @@ All four behave identically in inline rendering, hover preview, AI tools and exp
 | Feature | Description |
 |---|---|
 | Index | Background scan of `pages/` and `journals/`, building UUID → block and UUID → reference maps in memory. Built and maintained automatically as soon as a vault is opened. **Cold start measured at 0.5–0.7s** for 1166 notes / 4.27 MB |
-| AI tools (8) | Read a block, a section by line range, a whole note, an outline or backlinks; generate new block IDs, find blocks, link blocks in one call, prepare reference patches, and audit references |
+| AI tools (10) | Read a block, a section by line range, a whole note, an outline or backlinks; generate new block IDs, find blocks, link blocks in one call, prepare reference patches, audit references; **list tag/MOC outlines & audit (`#tagList`) and discover notes across the graph (`#noteFind`)** |
 | **Read on demand** | `#blockFind` (`outline: true`) returns an outline in a few hundred characters; `#blockRef` (`filePath` + line range) then reads just that section. Expanding a whole note costs ~2.5× its size and is usually truncated — this path finishes in two calls |
 | Block reference generation | AI writes valid `id::` and `((uuid))` via `#blockNewId`, `#blockFind`, `#blockLink`, `#blockMakeRef` and `#blockCheck`; you can also right-click and copy a reference or embed in one step |
 | One-call linking | `#blockLink` adds any missing `id::`, computes indentation and level, and guarantees the leading space — the whole `find → makeRef → write` chain collapses into one call plus one audit |
@@ -117,7 +117,7 @@ Three things must be right:
 
 The instructions impose five rules: always call `#blockRef` on a block reference; prefer `#blockNote` over plain file reads; use `#blockBacklinks` for reverse lookups; use `mode: "list"` first when a note has many references; and never invent content when a tool reports "not found".
 
-> **After upgrading the extension**, update the instructions file in your vault manually — extension upgrades never touch vault files. Open it and confirm it contains `## 五、写笔记时如何生成块引用`, `## 六、最短路径：不要自己加验证`, and `## 七、多图谱工作区使用规则`. If any section is missing, re-download `notebook-instructions.zip` and overwrite it.
+> **After upgrading the extension**, update the instructions file in your vault manually — extension upgrades never touch vault files. Open it and confirm it contains `## 五、写笔记时如何生成块引用`, `## 六、最短路径：不要自己加验证`, `## 七、多图谱工作区使用规则`, and `## 八、跨笔记检索（3 步漏斗）`. If any section is missing, re-download `notebook-instructions.zip` and overwrite it.
 
 ## Part 3 · Verifying the installation
 
@@ -155,6 +155,8 @@ The same log line breaks the index cost into stages, so you can tell I/O from pa
 | `#blockLink` | Link one or more existing blocks into a note in a single call: adds missing `id::`, computes the exact reference blocks and returns every patch at once |
 | `#blockMakeRef` | Produce a precise patch (`oldText` / `newText` plus unified diff) for a block without `id::` |
 | `#blockCheck` | Audit `id::` placement, dangling references, duplicate UUIDs, malformed references, and references with no preceding space |
+| `#tagList` | List tag outline + registered MOC outline (from optional `<graphRoot>/outline-assistant/tag-tree.md` & `moc-tree.md`), with optional config health check (`includeIssues: true`) |
+| `#noteFind` | Discover notes across the graph by `tags`, whitelisted `inMoc` hierarchy (5-tier ranking), `relatedTo` (mutual links, cross-note block refs, MOC siblings, shared tags & shared concept bridges), or `query` (co-occurrence ranked + partial-match fallback). Concept bridges cover uncreated pages (≥1 ref), empty/tags-only placeholder pages (≥1 ref), and short notes (≤150 body chars with ≥3 refs), excluding registered MOCs |
 
 Reading and auditing tools are memory-only. `#blockLink` and `#blockMakeRef` return text; the AI applies it with its own editing tool, which keeps Copilot's accept/reject step in the loop.
 
@@ -367,7 +369,7 @@ npm test           # unit tests + real-vault smoke tests
 npm run typecheck
 ```
 
-Parsing logic lives in `src/core/` and deliberately does not import `vscode`, so all 578 tests run in plain Node. See [AGENTS.md](https://github.com/Louis-15/block-reference-interpreter/blob/main/AGENTS.md) for architecture notes, publishing flow and platform pitfalls.
+Parsing logic lives in `src/core/` and deliberately does not import `vscode`, so all 609 tests run in plain Node. See [AGENTS.md](https://github.com/Louis-15/block-reference-interpreter/blob/main/AGENTS.md) for architecture notes, publishing flow and platform pitfalls.
 
 ---
 
@@ -445,7 +447,7 @@ Tine 与 Logseq 均提供反链面板，VS Code 原生不具备。本插件的�
 | 功能 | 说明 |
 |---|---|
 | 索引 | 后台扫描 `pages/` 与 `journals/`，建立 UUID → 块、UUID → 引用的内存索引。打开笔记库即自动建立并持续维护，无需手动操作。**冷启动实测 0.5–0.7 秒**（1166 篇 / 4.27 MB） |
-| AI 工具（8 个） | 读块 / 按行读一节 / 整篇笔记 / 目录 / 反链，生成新块 ID、查找块、一次链接多个块、准备引用补丁、校验引用 |
+| AI 工具（10 个） | 读块 / 按行读一节 / 整篇笔记 / 目录 / 反链，生成新块 ID、查找块、一次链接多个块、准备引用补丁、校验引用，**以及跨笔记标签/目录大纲体检（`#tagList`）与跨笔记检索（`#noteFind`）** |
 | **按需阅读** | `#blockFind`（`outline: true`）先给目录（几百字符），`#blockRef`（`filePath` + 行范围）再精读那一节。整篇展开约为原文 2.5 倍且常被截断，这条路把往返压到两次 |
 | 生成块引用 | AI 用 `#blockNewId`、`#blockFind`、`#blockLink`、`#blockMakeRef`、`#blockCheck` 写出合法的 `id::` 与 `((uuid))`；人工可通过右键菜单「复制当前块的引用 / 嵌入引用」一步完成 |
 | 一次链接多个块 | `#blockLink` 自动补 `id::`、算好缩进层级、保证引用前的空格，把「查找 → 补 ID → 写引用」压成一次调用加一次校验 |
@@ -567,7 +569,7 @@ applyTo: '**'
 
 从 0.4.x 升级到 0.5.0 及以上时，旧指令文件只讲「怎么读块引用」，没有「怎么生成块引用」的规则。若不替换，AI 仍然不会调用 `#blockNewId` / `#blockFind` / `#blockLink` / `#blockMakeRef` / `#blockCheck`，表现为「装了新版本但 AI 还是不会写块引用」。
 
-判断当前文件是否为新版：用文本编辑器打开，看是否有 `## 五、写笔记时如何生成块引用`、`## 六、最短路径：不要自己加验证` 和 `## 七、多图谱工作区使用规则`。缺任何一节都说明是旧版，按上面「文件来源」重新下载覆盖即可。
+判断当前文件是否为新版：用文本编辑器打开，看是否有 `## 五、写笔记时如何生成块引用`、`## 六、最短路径：不要自己加验证`、`## 七、多图谱工作区使用规则` 和 `## 八、跨笔记检索（3 步漏斗）`。缺任何一节都说明是旧版，按上面「文件来源」重新下载覆盖即可。
 
 覆盖前注意：如果你曾在旧文件里加过自己的规则，请先把那些规则摘出来，覆盖后重新补进去。
 
@@ -674,7 +676,7 @@ code --list-extensions --show-versions | Select-String block-reference
 
 ## 4.1 AI 工具
 
-安装插件并重载窗口后，Copilot Chat 的 agent 模式会自动获得八个工具。读取与校验类工具仅在内存中计算，**不会创建或修改任何文件**；补丁类工具只返回文本，由 AI 用自己的编辑工具落盘。
+安装插件并重载窗口后，Copilot Chat 的 agent 模式会自动获得十个工具。读取与校验类工具仅在内存中计算，**不会创建或修改任何文件**；补丁类工具只返回文本，由 AI 用自己的编辑工具落盘。
 
 | `#` 引用名 | 用途 |
 |---|---|
@@ -686,8 +688,10 @@ code --list-extensions --show-versions | Select-String block-reference
 | `#blockLink` | 一次调用把若干已有块引用进笔记：补缺失的 `id::`、算好引用块的位置与缩进，一次性给出全部补丁 |
 | `#blockMakeRef` | 为没有 `id::` 的块生成精确补丁（`oldText` / `newText` + unified diff） |
 | `#blockCheck` | 校验 `id::` 位置、悬空引用、重复 UUID、畸形引用，以及引用前缺少空格 |
+| `#tagList` | 列出标签大纲与已登记目录页大纲（读取可选的 `<graphRoot>/outline-assistant/tag-tree.md` 与 `moc-tree.md`），传 `includeIssues: true` 可一并体检配置树与标签规范 |
+| `#noteFind` | 跨笔记检索：支持 `tags`（严格查前言区 `tags::`）、`inMoc` 白名单目录树（骨架 / 5 档分层打分）、`relatedTo`（双向互链 / 跨页块引用 / 同节兄弟 / 共享标签 / 共享概念桥）与 `query`（空格拆短词、同区共现优先、0 命中部分词兜底）。**概念桥梁**统一涵盖未建页（≥1 篇引用）、纯空/仅 `tags::` 占位页（≥1 篇引用）与有效正文 ≤150 字且被 ≥3 篇引用的短页（排除已登记目录页）；点名查已建页概念桥梁时置顶直接引用 |
 
-多图谱工作区下，除 `#blockNewId` 外的 7 个工具都支持可选参数 `graphRoot`（传入图谱根目录路径或唯一图谱名），用于限定查询范围或消歧不同图谱下的同名相对路径。跨图谱查询结果会附带 `[图谱名]` 前缀（同名文件夹自动附带父目录消歧）；`#blockLink` 会拒绝跨图谱链接以防死链；展开与审计只以所属图谱为准，若缺失 UUID 存在于其他图谱会给出提示但不跨库渲染。
+多图谱工作区下，除 `#blockNewId` 外的 9 个工具都支持可选参数 `graphRoot`（传入图谱根目录路径或唯一图谱名），用于限定查询范围或消歧不同图谱下的同名相对路径。跨图谱查询结果会附带 `[图谱名]` 前缀（同名文件夹自动附带父目录消歧）；`#blockLink` 会拒绝跨图谱链接以防死链；展开与审计只以所属图谱为准，若缺失 UUID 存在于其他图谱会给出提示但不跨库渲染。
 
 ### 读笔记：不要一上来就展开整篇
 
@@ -1370,6 +1374,8 @@ owner、仓库名与工作流文件名（`release.yml`），三者须精确匹�
 | `tineBlockRef_link` | `blockLink` |
 | `tineBlockRef_makeRef` | `blockMakeRef` |
 | `tineBlockRef_checkRefs` | `blockCheck` |
+| `tineBlockRef_tagList` | `tagList` |
+| `tineBlockRef_noteFind` | `noteFind` |
 
 **编写文档、指令或让 AI 引用时必须使用右列。** 左列仅出现在扩展源码中，模型完全不可见。
 

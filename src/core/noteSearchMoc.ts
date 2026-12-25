@@ -9,6 +9,7 @@ import { resolvePageSelector, type GraphLinkSnapshot, type SnapshotPage } from '
 import {
 	computeRelatedScores,
 	getCleanBodyBlocks,
+	getPageActiveConceptBridge,
 	scorePageQuery,
 } from './noteSearchScoring';
 import type { NoteFindHit, NoteFindResult } from './noteSearchTypes';
@@ -60,7 +61,8 @@ export function runMocSearch(
 				hits: [],
 			};
 		}
-		const relScores = computeRelatedScores(snapshot, mocIndex, relPage);
+		const relBridge = getPageActiveConceptBridge(snapshot, mocIndex, relPage.pathKey);
+		const relScores = computeRelatedScores(snapshot, mocIndex, relPage, Boolean(relBridge));
 		const hits: NoteFindHit[] = [];
 		for (const item of traversed.items) {
 			const pk = item.entry.targetPathKey;
@@ -97,6 +99,13 @@ export function runMocSearch(
 			hits: hits.slice(0, limit),
 			fallbackSkeleton: hits.length < 3 ? buildMocSkeleton(snapshot, mocIndex, mocPage.pathKey) : undefined,
 			budgetHit: traversed.budgetHit,
+			conceptBridge: relBridge
+				? {
+						status: relBridge.status,
+						refCount: relBridge.refCount,
+						bodyCharCount: relBridge.bodyCharCount,
+					}
+				: undefined,
 		};
 	}
 
@@ -154,6 +163,7 @@ export function runMocSearch(
 			ancestorOnlyCount += 1;
 		}
 		const outCount = snapshot.outLinks.get(pk)?.size ?? 0;
+		const hitBridge = getPageActiveConceptBridge(snapshot, mocIndex, pk);
 		hits.push({
 			path: page.path,
 			pathKey: pk,
@@ -166,6 +176,9 @@ export function runMocSearch(
 			unregisteredHighOutlinkCount: !item.entry.isRegisteredMoc && outCount >= 15 ? outCount : undefined,
 			viaTreeMount: item.viaTreeMount,
 			alsoAtCount: item.alsoAtCount,
+			conceptBridgeStatus: hitBridge?.status,
+			conceptBridgeBodyChars: hitBridge?.bodyCharCount,
+			conceptRefCount: hitBridge?.refCount,
 		});
 	}
 

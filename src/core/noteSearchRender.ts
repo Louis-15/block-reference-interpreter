@@ -225,6 +225,9 @@ function formatHitLine(hit: NoteFindHit, index: number, formatPath: (p: string) 
 	} else if (hit.unregisteredHighOutlinkCount !== undefined) {
 		badges.push(`[${t('unregistered, {0} outlinks', hit.unregisteredHighOutlinkCount)}]`);
 	}
+	if (hit.conceptBridgeStatus && !hit.isConceptEntry) {
+		badges.push(`[${t('concept bridge · {0} ref(s)', hit.conceptRefCount ?? 0)}]`);
+	}
 	if (hit.viaTreeMount) {
 		badges.push(`[${t('tree mount')}]`);
 	}
@@ -303,6 +306,19 @@ export function renderNoteFind(result: NoteFindResult, options: RenderBudgetOpti
 					: t('Notes related to "{0}": {1}.', result.targetLabel ?? '', result.hits.length),
 			);
 		}
+		if (result.conceptBridge) {
+			const statusLabel =
+				result.conceptBridge.status === 'placeholder'
+					? t('placeholder page')
+					: t('short note · {0} chars', result.conceptBridge.bodyCharCount);
+			lines.push(
+				t(
+					'Concept bridge ({0}, referenced by {1} note(s)); direct references are ranked first.',
+					statusLabel,
+					result.conceptBridge.refCount,
+				),
+			);
+		}
 		if (result.memberships && result.memberships.length > 0) {
 			const nav = result.memberships.map((m) => {
 				const tag = m.viaTreeMount ? ` [${t('tree mount')}]` : '';
@@ -339,9 +355,15 @@ export function renderNoteFind(result: NoteFindResult, options: RenderBudgetOpti
 	}
 	if (result.conceptHints && result.conceptHints.length > 0) {
 		lines.push('');
-		lines.push(t('Matching concept bridges (no page file yet):'));
+		lines.push(t('Matching concept bridges:'));
 		for (const hint of result.conceptHints) {
-			lines.push(`- [[${hint.name}]] (${t('{0} ref(s)', hint.refCount)}): ${hint.samplePages.join(', ')}`);
+			const statusLabel =
+				hint.status === 'placeholder'
+					? t('placeholder page')
+					: hint.status === 'short'
+						? t('short note · {0} chars', hint.bodyCharCount ?? 0)
+						: t('no page file yet');
+			lines.push(`- [[${hint.name}]] (${statusLabel}, ${t('{0} ref(s)', hint.refCount)}): ${hint.samplePages.join(', ')}`);
 		}
 	}
 	lines.push('');

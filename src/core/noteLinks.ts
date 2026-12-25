@@ -4,7 +4,7 @@
  * 复用 `noteSignals.ts` 的 `WeakMap` 单文件缓存，每次查询轻量合并 `index` 与已过滤的 `overrides`：
  * - 按 `normalizeGraphKey(fp)` 去重，防止 Windows 盘符大小写差异导致同页重复；
  * - 硬编码排除 `outline-assistant/` 配置目录；
- * - 同时建立实体页面边、跨页块引用边以及「概念桥梁（未建页 `[[概念]]`）」反链映射。
+ * - 同时建立实体页面边、跨页块引用边与统一「概念桥梁」反链映射（未建页 / 空页 / 少量正文高引用页）。
  */
 
 import * as path from 'node:path';
@@ -46,6 +46,31 @@ export interface SnapshotPage {
 	isValidNote: boolean;
 }
 
+/** 少量正文页被自动认定为「概念桥梁」的默认最小入链引用笔记数。 */
+export const CONCEPT_BRIDGE_MIN_REFS = 3;
+
+/** 少量正文页被自动认定为「概念桥梁」的默认最大有效正文字符数。 */
+export const CONCEPT_BRIDGE_MAX_BODY_CHARS = 150;
+
+/** 概念桥梁形态：未建页 / 纯空页（含仅 tags::） / 少量正文短页。 */
+export type ConceptBridgeStatus = 'missing' | 'placeholder' | 'short';
+
+/** 单个概念桥梁节点的元信息。 */
+export interface ConceptBridgeInfo {
+	/** 内部唯一键（未建页为 `c:<conceptKey>`，已建页为 `p:<pathKey>`）。 */
+	bridgeKey: string;
+	/** 展示名。 */
+	display: string;
+	/** 概念桥梁形态。 */
+	status: ConceptBridgeStatus;
+	/** 引用该概念桥梁的不同笔记数（含自身外入链 / 未建页反链）。 */
+	refCount: number;
+	/** 有效正文字符数（未建页与空页为 0）。 */
+	bodyCharCount: number;
+	/** 若已建 `.md` 文件，则为对应 `pathKey`。 */
+	pathKey?: string;
+}
+
 /** 全图谱链接与概念桥梁快照。 */
 export interface GraphLinkSnapshot {
 	graphRoot: string;
@@ -53,9 +78,18 @@ export interface GraphLinkSnapshot {
 	pageNameMap: Map<string, string>;
 	outLinks: Map<string, Set<string>>;
 	inLinks: Map<string, Set<string>>;
+	/** 仅未建 `.md` 文件的概念链接（保留原语义，用于未命中实体页时的路由兜底）。 */
 	ghostConcepts: Map<string, string>;
 	ghostConceptInLinks: Map<string, Set<string>>;
 	pageGhostConcepts: Map<string, Set<string>>;
+	/** 统一概念桥梁：未建页（≥1 引用）∪ 空占位页（≥1 引用）∪ 短页（≤150 字且 ≥3 引用）。 */
+	conceptBridges: Map<string, ConceptBridgeInfo>;
+	/** `bridgeKey -> 引用它的来源笔记 pathKey 集合`。 */
+	conceptBridgeInLinks: Map<string, Set<string>>;
+	/** `来源笔记 pathKey -> 该笔记引用的概念桥梁 bridgeKey 集合`。 */
+	pageConceptBridges: Map<string, Set<string>>;
+	/** 已建页 `pathKey -> 对应 bridgeKey`（若该实体页被认定为概念桥梁）。 */
+	pageToConceptBridgeKey: Map<string, string>;
 	pageRefOut: Map<string, Set<string>>;
 	pageRefIn: Map<string, Set<string>>;
 }
@@ -187,6 +221,68 @@ export function buildGraphLinkSnapshot(
 		}
 	}
 
+	// 第三遍：汇总统一概念桥梁（未建页 ≥1 篇引用、纯空页 ≥1 篇引用、短页 ≤150 字且 ≥3 篇引用）。
+	const conceptBridges = new Map<string, ConceptBridgeInfo>();
+	const conceptBridgeInLinks = new Map<string, Set<string>>();
+	const pageConceptBridges = new Map<string, Set<string>>();
+	const pageToConceptBridgeKey = new Map<string, string>();
+
+	const registerBridge = (info: ConceptBridgeInfo, owners: Set<string>): void => {
+		conceptBridges.set(info.bridgeKey, info);
+		conceptBridgeInLinks.set(info.bridgeKey, owners);
+		for (const ownerKey of owners) {
+			addEdge(pageConceptBridges, ownerKey, info.bridgeKey);
+		}
+		if (info.pathKey) {
+			pageToConceptBridgeKey.set(info.pathKey, info.bridgeKey);
+		}
+	};
+
+	for (const [conceptKey, owners] of ghostConceptInLinks.entries()) {
+		if (owners.size === 0) {
+			continue;
+		}
+		registerBridge(
+			{
+				bridgeKey: `c:${conceptKey}`,
+				display: ghostConcepts.get(conceptKey) ?? conceptKey,
+				status: 'missing',
+				refCount: owners.size,
+				bodyCharCount: 0,
+			},
+			owners,
+		);
+	}
+
+	for (const [pathKey, page] of pagesByKey.entries()) {
+		if (page.signals.isSystemPage) {
+			continue;
+		}
+		const owners = inLinks.get(pathKey);
+		if (!owners || owners.size === 0) {
+			continue;
+		}
+		const isPlaceholderBridge = page.signals.isPlaceholder;
+		const isShortBridge =
+			!isPlaceholderBridge &&
+			page.signals.bodyCharCount <= CONCEPT_BRIDGE_MAX_BODY_CHARS &&
+			owners.size >= CONCEPT_BRIDGE_MIN_REFS;
+		if (!isPlaceholderBridge && !isShortBridge) {
+			continue;
+		}
+		registerBridge(
+			{
+				bridgeKey: `p:${pathKey}`,
+				display: page.pageName,
+				status: isPlaceholderBridge ? 'placeholder' : 'short',
+				refCount: owners.size,
+				bodyCharCount: page.signals.bodyCharCount,
+				pathKey,
+			},
+			owners,
+		);
+	}
+
 	return {
 		graphRoot,
 		pagesByKey,
@@ -196,6 +292,10 @@ export function buildGraphLinkSnapshot(
 		ghostConcepts,
 		ghostConceptInLinks,
 		pageGhostConcepts,
+		conceptBridges,
+		conceptBridgeInLinks,
+		pageConceptBridges,
+		pageToConceptBridgeKey,
 		pageRefOut,
 		pageRefIn,
 	};

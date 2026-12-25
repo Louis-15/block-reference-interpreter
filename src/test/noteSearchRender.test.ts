@@ -51,4 +51,32 @@ describe('noteSearchRender 渲染与预算截断', () => {
 		expect(text).toContain('全角 `，`');
 		expect(text).toContain('tag-tree.md');
 	});
+
+	it('渲染三类概念桥梁提示与已建页概念桥梁 related 头部说明', async () => {
+		const index = new GraphIndex();
+		await index.rebuild(
+			[
+				'd:/v/pages/痴情空.md',
+				'd:/v/pages/痴情短.md',
+				'd:/v/pages/r1.md',
+				'd:/v/pages/r2.md',
+				'd:/v/pages/r3.md',
+			],
+			async (fp) => {
+				if (fp.endsWith('痴情空.md')) return 'tags:: 人设标签\n';
+				if (fp.endsWith('痴情短.md')) return 'tags:: 人设标签\n- 为爱执着。\n';
+				return '- [[痴情未建]] [[痴情空]] [[痴情短]]\n';
+			},
+		);
+		const snap = buildGraphLinkSnapshot('d:/v', index);
+		const searchText = renderNoteFind(findNotes(snap, { query: '痴情' }));
+		expect(searchText).toContain('命中的概念桥梁：');
+		expect(searchText).toContain('未建页');
+		expect(searchText).toContain('空占位页');
+		expect(searchText).toContain('短页 · 5 字');
+
+		const relText = renderNoteFind(findNotes(snap, { relatedTo: '痴情短' }));
+		expect(relText).toContain('直接引用它的笔记已置顶');
+		expect(relText).toContain('短页 · 5 字');
+	});
 });

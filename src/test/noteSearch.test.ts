@@ -118,4 +118,46 @@ describe('noteSearch 全部组合语义', () => {
 		expect(list.validNoteCount).toBe(8);
 		expect(list.tagCounts.get('事业线')?.count).toBe(2);
 	});
+
+	it('已建页概念桥梁（空页与短页）参与共享概念桥、入链置顶并排除已登记 MOC', async () => {
+		const index = new GraphIndex();
+		const files = new Map<string, string>([
+			['d:/vault/pages/索引.md', '- [[短目录]]\n'],
+			['d:/vault/pages/短目录.md', '- 目录短页\n'],
+			['d:/vault/pages/谋士.md', 'tags:: 人设标签\n'],
+			['d:/vault/pages/痴情.md', 'tags:: 人设标签\n- 为爱执着。\n'],
+			['d:/vault/pages/A.md', 'tags:: 剧情\n- [[谋士]] [[痴情]] [[短目录]]\n'],
+			['d:/vault/pages/B.md', 'tags:: 剧情\n- [[谋士]] [[痴情]] [[短目录]]\n'],
+			['d:/vault/pages/C.md', '- [[痴情]] [[短目录]]\n'],
+			['d:/vault/pages/无关同标.md', 'tags:: 人设标签\n- 与痴情毫无引用关系。\n'],
+		]);
+		await index.rebuild([...files.keys()], async (fp) => files.get(fp) ?? '');
+		const mocTree = parseOutlineListTree(['index:: 索引', '- 短目录'].join('\n'), {
+			inferSingleRootAsIndex: true,
+		});
+		const snap = buildGraphLinkSnapshot('d:/vault', index);
+
+		// A 和 B 共享空页概念桥 [[谋士]] 与短页概念桥 [[痴情]]，但不应把已登记目录 [[短目录]] 当成概念桥。
+		const relA = findNotes(snap, { relatedTo: 'A' }, undefined, mocTree);
+		const hitB = relA.hits.find((h) => h.pageName === 'B');
+		expect(hitB?.reasons.some((r) => r.includes('共享概念桥: [[谋士]]'))).toBe(true);
+		expect(hitB?.reasons.some((r) => r.includes('共享概念桥: [[痴情]]'))).toBe(true);
+		expect(hitB?.reasons.some((r) => r.includes('短目录'))).toBe(false);
+
+		// relatedTo 点名查已建页短概念桥「痴情」：走 related 模式、带 conceptBridge 元信息，且直接引用排在仅共享标签之前。
+		const relChiqing = findNotes(snap, { relatedTo: '痴情' }, undefined, mocTree);
+		expect(relChiqing.mode).toBe('related');
+		expect(relChiqing.conceptBridge?.status).toBe('short');
+		expect(relChiqing.conceptBridge?.refCount).toBe(3);
+		const directNames = relChiqing.hits.slice(0, 3).map((h) => h.pageName).sort();
+		expect(directNames).toEqual(['A', 'B', 'C']);
+		const unrelatedIdx = relChiqing.hits.findIndex((h) => h.pageName === '无关同标');
+		expect(unrelatedIdx).toBeGreaterThanOrEqual(3);
+
+		// query 命中短页概念桥时返回 conceptHints，且排除已登记 MOC 目录页。
+		const hintRes = findNotes(snap, { query: '痴情' }, undefined, mocTree);
+		expect(hintRes.conceptHints?.some((h) => h.name === '痴情' && h.status === 'short')).toBe(true);
+		const mocHintRes = findNotes(snap, { query: '短目录' }, undefined, mocTree);
+		expect(mocHintRes.conceptHints?.some((h) => h.name === '短目录') ?? false).toBe(false);
+	});
 });

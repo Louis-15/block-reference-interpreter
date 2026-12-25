@@ -9,7 +9,11 @@ import * as path from 'node:path';
 
 import { isBlankLine, parseSourceBlockLine } from './blockLine';
 import { getOpeningFenceState, isClosingFence, skipInlineCodeSpan, type MarkdownFenceState } from './fence';
-import { normalizePropertyKey } from './hiddenProperties';
+import {
+	buildHiddenPropertySet,
+	DEFAULT_HIDDEN_PROPERTIES,
+	normalizePropertyKey,
+} from './hiddenProperties';
 import { isPathWithinRoot } from './multiGraph';
 import { parsePageTags } from './pageTags';
 import { getPageTitle } from './pageTitle';
@@ -45,6 +49,8 @@ export interface FileNoteSignals {
 	refUuids: Set<string>;
 	/** 是否为空白或仅含空 `-` 行的占位页。 */
 	isPlaceholder: boolean;
+	/** 去掉前言区属性、常见块属性、围栏代码、高亮标记与空白后的有效正文字符数。 */
+	bodyCharCount: number;
 	/** 是否为 Tine 系统页（如 `tine/favorites:: true`、`tine.tag-table:: true`）。 */
 	isSystemPage: boolean;
 	/** 去除了后缀的文件短名（已把 `___` 还原为 `/`）。 */
@@ -176,6 +182,56 @@ function detectPlaceholder(parsed: ParsedFile): boolean {
 	return true;
 }
 
+/** 判定正文字符统计时应跳过的默认隐藏/结构属性键集合（缓存复用）。 */
+const DEFAULT_BODY_SKIP_PROPS = buildHiddenPropertySet([
+	...DEFAULT_HIDDEN_PROPERTIES,
+	'id',
+	'collapsed',
+	'heading',
+]);
+
+/**
+ * 统计去掉前言区属性、隐藏/结构块属性、围栏代码、高亮外壳与空白后的有效正文字符数。
+ * 用途：为「概念桥梁（少量内容且被多篇引用）」提供稳定、不随换行和标签行漂移的正文长度指标。
+ */
+function computeBodyCharCount(parsed: ParsedFile, isPlaceholder: boolean): number {
+	if (isPlaceholder) {
+		return 0;
+	}
+	let total = 0;
+	let fence: MarkdownFenceState | null = null;
+	// 仅跳过页面前言区占用的开头行（parsed.blocks 从正文开始，但防御性校验行属性）。
+	for (const block of parsed.blocks) {
+		for (const rawLine of block.ownLines) {
+			if (fence) {
+				if (isClosingFence(rawLine, fence)) {
+					fence = null;
+				}
+				continue;
+			}
+			const opening = getOpeningFenceState(rawLine);
+			if (opening) {
+				fence = opening;
+				continue;
+			}
+			if (isBlankLine(rawLine)) {
+				continue;
+			}
+			const propMatch = /^\s*([A-Za-z0-9_./-]+)::(?:\s|$)/.exec(rawLine);
+			if (propMatch && propMatch[1] && DEFAULT_BODY_SKIP_PROPS.has(normalizePropertyKey(propMatch[1]))) {
+				continue;
+			}
+			const stripped = rawLine
+				.replace(/^[ \t]*-[ \t]*/, '')
+				.replace(/\[\[\s*[$_][A-Za-z0-9_-]+\s*\]\]/g, '')
+				.replace(/==/g, '')
+				.replace(/\s+/g, '');
+			total += stripped.length;
+		}
+	}
+	return total;
+}
+
 /** 预计算每行所属的块下标（O(lines)）。 */
 function buildLineToBlockIndex(parsed: ParsedFile): number[] {
 	const map = new Array<number>(parsed.lines.length).fill(-1);
@@ -256,12 +312,14 @@ export function getFileNoteSignals(parsed: ParsedFile): FileNoteSignals {
 		refUuids.add(ref.uuid.toLowerCase());
 	}
 
+	const isPlaceholder = detectPlaceholder(parsed);
 	const signals: FileNoteSignals = {
 		tags: parsePageTags(parsed),
 		title: getPageTitle(parsed),
 		wikiLinks,
 		refUuids,
-		isPlaceholder: detectPlaceholder(parsed),
+		isPlaceholder,
+		bodyCharCount: computeBodyCharCount(parsed, isPlaceholder),
 		isSystemPage: detectSystemPage(parsed.pageProperties),
 		fileStem: extractFileStem(parsed.path),
 	};

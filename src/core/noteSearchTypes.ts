@@ -3,6 +3,7 @@
  */
 
 import type { MocMembership, MocSkeletonSection } from './mocIndex';
+import type { ConceptBridgeStatus } from './noteLinks';
 import type { OutlineListTree } from './outlineListTree';
 import type { MocTreeAuditResult, TagAuditResult } from './tagLint';
 
@@ -53,6 +54,9 @@ export interface NoteFindHit {
 	missingTerms?: string[];
 	isConceptEntry?: boolean;
 	conceptRefCount?: number;
+	/** 若该命中本身是已建页的概念桥梁，记录其形态与引用数以便渲染标注。 */
+	conceptBridgeStatus?: ConceptBridgeStatus;
+	conceptBridgeBodyChars?: number;
 }
 
 /** 概念桥梁命中提示。 */
@@ -60,6 +64,15 @@ export interface ConceptBridgeHint {
 	name: string;
 	refCount: number;
 	samplePages: string[];
+	status?: ConceptBridgeStatus;
+	bodyCharCount?: number;
+}
+
+/** `related` 模式下，当目标页自身是概念桥梁时的头部摘要。 */
+export interface ConceptBridgeTargetInfo {
+	status: ConceptBridgeStatus;
+	refCount: number;
+	bodyCharCount: number;
 }
 
 /** `#noteFind` 单图谱结构化结果。 */
@@ -85,4 +98,6 @@ export interface NoteFindResult {
 	usedTags?: string[];
 	queryTerms?: string[];
 	targetLabel?: string;
+	/** 当 `relatedTo` 命中的是已建页概念桥梁时，附带其状态与引用数。 */
+	conceptBridge?: ConceptBridgeTargetInfo;
 }

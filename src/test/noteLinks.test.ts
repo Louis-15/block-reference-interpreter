@@ -79,4 +79,35 @@ describe('noteLinks 信号提取、概念桥梁与快照组装', () => {
 		expect(resolvePageSelector(snap, '社会规则___制度')?.pageName).toBe('社会规则/制度');
 		expect(snap.ghostConceptInLinks.get('挑逗、撩拨')?.size).toBe(2);
 	});
+
+	it('识别三类概念桥梁：未建页(≥1)、空占位页(≥1)、短页(≤150字且≥3引用)', async () => {
+		const index = new GraphIndex();
+		const files = new Map<string, string>([
+			['d:/vault/pages/空桥.md', 'tags:: 人设标签\n'],
+			['d:/vault/pages/短桥.md', 'tags:: 人设标签\n- 只有一句话定义。\n'],
+			['d:/vault/pages/低引短页.md', 'tags:: 人设标签\n- 只被两篇引用。\n'],
+			['d:/vault/pages/长页.md', `- ${'正文'.repeat(100)}\n`],
+			['d:/vault/pages/R1.md', '- [[未建桥]] [[空桥]] [[短桥]] [[低引短页]] [[长页]]\n'],
+			['d:/vault/pages/R2.md', '- [[短桥]] [[低引短页]] [[长页]]\n'],
+			['d:/vault/pages/R3.md', '- [[短桥]] [[长页]]\n'],
+		]);
+		await index.rebuild([...files.keys()], async (fp) => files.get(fp) ?? '');
+		const snap = buildGraphLinkSnapshot('d:/vault', index);
+
+		expect(snap.conceptBridges.get('c:未建桥')?.status).toBe('missing');
+
+		const emptyKey = snap.pageToConceptBridgeKey.get(resolvePageSelector(snap, '空桥')!.pathKey);
+		expect(emptyKey).toBeDefined();
+		expect(snap.conceptBridges.get(emptyKey!)?.status).toBe('placeholder');
+		expect(snap.conceptBridges.get(emptyKey!)?.refCount).toBe(1);
+
+		const shortKey = snap.pageToConceptBridgeKey.get(resolvePageSelector(snap, '短桥')!.pathKey);
+		expect(shortKey).toBeDefined();
+		expect(snap.conceptBridges.get(shortKey!)?.status).toBe('short');
+		expect(snap.conceptBridges.get(shortKey!)?.refCount).toBe(3);
+
+		expect(snap.pageToConceptBridgeKey.has(resolvePageSelector(snap, '低引短页')!.pathKey)).toBe(false);
+		expect(snap.pageToConceptBridgeKey.has(resolvePageSelector(snap, '长页')!.pathKey)).toBe(false);
+		expect(resolvePageSelector(snap, '空桥')!.signals.bodyCharCount).toBe(0);
+	});
 });

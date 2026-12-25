@@ -14,6 +14,8 @@ import {
 	buildTagMatcher,
 	computeRelatedScores,
 	extractTagPagePreview,
+	getPageActiveConceptBridge,
+	isActiveConceptBridge,
 	pageMatchesTags,
 	scorePageQuery,
 	splitQueryTerms,
@@ -191,7 +193,8 @@ export function findNotes(
 			};
 		}
 
-		const relScores = computeRelatedScores(snapshot, mocIndex, relPage);
+		const bridgeInfo = getPageActiveConceptBridge(snapshot, mocIndex, relPage.pathKey);
+		const relScores = computeRelatedScores(snapshot, mocIndex, relPage, Boolean(bridgeInfo));
 		const hits: NoteFindHit[] = [];
 		for (const [pk, rel] of relScores.entries()) {
 			const page = snapshot.pagesByKey.get(pk);
@@ -202,6 +205,7 @@ export function findNotes(
 			if (qScore && qScore.missingTerms.length > 0) {
 				continue;
 			}
+			const hitBridge = getPageActiveConceptBridge(snapshot, mocIndex, pk);
 			hits.push({
 				path: page.path,
 				pathKey: pk,
@@ -209,6 +213,9 @@ export function findNotes(
 				score: rel.score + (qScore?.score ?? 0),
 				tags: page.signals.tags,
 				reasons: rel.reasons,
+				conceptBridgeStatus: hitBridge?.status,
+				conceptBridgeBodyChars: hitBridge?.bodyCharCount,
+				conceptRefCount: hitBridge?.refCount,
 			});
 		}
 		hits.sort((a, b) => b.score - a.score || a.pageName.localeCompare(b.pageName, 'zh-CN'));
@@ -219,6 +226,13 @@ export function findNotes(
 			totalHitCount: hits.length,
 			hits: hits.slice(0, limit),
 			isIsolatedNote: relScores.size === 0,
+			conceptBridge: bridgeInfo
+				? {
+						status: bridgeInfo.status,
+						refCount: bridgeInfo.refCount,
+						bodyCharCount: bridgeInfo.bodyCharCount,
+					}
+				: undefined,
 		};
 	}
 
@@ -244,6 +258,7 @@ export function findNotes(
 			continue;
 		}
 		const scored = scorePageQuery(page, terms, includeContent, hiddenSet);
+		const hitBridge = getPageActiveConceptBridge(snapshot, mocIndex, page.pathKey);
 		if (scored.missingTerms.length === 0) {
 			hits.push({
 				path: page.path,
@@ -254,6 +269,9 @@ export function findNotes(
 				reasons: scored.reason ? [scored.reason] : [],
 				isSameNameTopicPage: isSameName,
 				topicPreview: isSameName ? extractTagPagePreview(page) : undefined,
+				conceptBridgeStatus: hitBridge?.status,
+				conceptBridgeBodyChars: hitBridge?.bodyCharCount,
+				conceptRefCount: hitBridge?.refCount,
 			});
 		} else if (scored.matchedTerms.length > 0) {
 			partialHits.push({
@@ -273,17 +291,26 @@ export function findNotes(
 
 	const conceptHints: ConceptBridgeHint[] = [];
 	if (terms.length > 0) {
-		for (const [cKey, display] of snapshot.ghostConcepts.entries()) {
-			if (terms.some((t) => display.toLowerCase().includes(t))) {
-				const refKeys = snapshot.ghostConceptInLinks.get(cKey) ?? new Set();
+		for (const [bridgeKey, info] of snapshot.conceptBridges.entries()) {
+			if (!isActiveConceptBridge(info, mocIndex)) {
+				continue;
+			}
+			if (terms.some((t) => info.display.toLowerCase().includes(t))) {
+				const refKeys = snapshot.conceptBridgeInLinks.get(bridgeKey) ?? new Set();
 				const samplePages = [...refKeys]
 					.map((k) => snapshot.pagesByKey.get(k)?.pageName)
 					.filter((n): n is string => Boolean(n))
 					.slice(0, 5);
-				conceptHints.push({ name: display, refCount: refKeys.size, samplePages });
+				conceptHints.push({
+					name: info.display,
+					refCount: info.refCount,
+					samplePages,
+					status: info.status,
+					bodyCharCount: info.bodyCharCount,
+				});
 			}
 		}
-		conceptHints.sort((a, b) => b.refCount - a.refCount);
+		conceptHints.sort((a, b) => b.refCount - a.refCount || a.name.localeCompare(b.name, 'zh-CN'));
 	}
 
 	let suggested: string[] | undefined;

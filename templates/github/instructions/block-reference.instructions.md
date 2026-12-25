@@ -295,7 +295,7 @@ Format: `startLine–endLine  # level title  N references`. Pass the range to `#
    - 看标签大纲 + 总入口与已登记目录页大纲（可选 includeIssues: true 体检） → #tagList
    - 按目录骨架或目录树内分层查 → #noteFind { inMoc, query? }
    - 从某篇笔记找互链 / 跨页块引用 / 同节兄弟 / 共享标签 / 共享概念桥  → #noteFind { relatedTo, inMoc?, tags?, query? }
-   - 按标签交集 / 关键词 / 未建页概念桥梁反链查 → #noteFind { tags?, tagMode?, query? }
+   - 按标签交集 / 关键词 / 概念桥梁反链查 → #noteFind { tags?, tagMode?, query? }
 ② 查看目标笔记目录（1 次调用）
    - #blockFind { filePath, outline: true }
 ③ 定点精读并展开块引用（1 次调用）
@@ -304,4 +304,4 @@ Format: `startLine–endLine  # level title  N references`. Pass the range to `#
 
 - **中文多词查询请用空格拆分短词**（如 `"情绪 反差"` 而非 `"情绪反差"`），默认 AND 且同区共现优先；0 命中时工具会自动列出部分词兜底候选。
 - `tags` 严格只查页面前言区 `tags::`，`inMoc` 严格只查 `outline-assistant/moc-tree.md` 登记过的白名单目录页，两者边界分离；同传时取交集。
-- 未建页的 `[[概念]]` 是**概念桥梁**，可直接传给 `#noteFind` 的 `relatedTo` 反查引用它的全部笔记。
+- 未建页的 `[[概念]]`、仅含 `tags::` 的空占位页，以及正文 ≤150 字且被 ≥3 篇笔记引用的短页（不含已登记目录页）均视为**概念桥梁**，参与 `共享概念桥` 加权；传给 `#noteFind` 的 `relatedTo` 时，未建页走反链直查，已建页置顶直接引用。

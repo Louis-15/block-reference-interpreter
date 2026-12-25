@@ -4,7 +4,7 @@
 
 import { normalizePropertyKey } from './hiddenProperties';
 import { computeMocSiblingScores, type MocIndex } from './mocIndex';
-import { cleanBreadcrumbText, type GraphLinkSnapshot, type SnapshotPage } from './noteLinks';
+import { cleanBreadcrumbText, type ConceptBridgeInfo, type GraphLinkSnapshot, type SnapshotPage } from './noteLinks';
 import { collectDescendants, type OutlineListTree } from './outlineListTree';
 import { toTagKey } from './pageTags';
 
@@ -229,11 +229,34 @@ export function pageMatchesTags(
 	return expandedGroups.every((group) => [...group].some((k) => pageKeys.has(k)));
 }
 
+/** 判定某个概念桥梁在当前 `mocIndex` 下是否有效（排除已登记的 MOC 目录页，防误把短目录页当概念桥）。 */
+export function isActiveConceptBridge(bridge: ConceptBridgeInfo, mocIndex: MocIndex): boolean {
+	return !bridge.pathKey || !mocIndex.registeredMocKeys.has(bridge.pathKey);
+}
+
+/** 查询某个实体页是否为活跃概念桥梁。 */
+export function getPageActiveConceptBridge(
+	snapshot: GraphLinkSnapshot,
+	mocIndex: MocIndex,
+	pathKey: string,
+): ConceptBridgeInfo | undefined {
+	const bridgeKey = snapshot.pageToConceptBridgeKey.get(pathKey);
+	if (!bridgeKey) {
+		return undefined;
+	}
+	const info = snapshot.conceptBridges.get(bridgeKey);
+	if (!info || !isActiveConceptBridge(info, mocIndex)) {
+		return undefined;
+	}
+	return info;
+}
+
 /** 计算与实体页关联的 6 类信号得分（自动排除自身）。 */
 export function computeRelatedScores(
 	snapshot: GraphLinkSnapshot,
 	mocIndex: MocIndex,
 	source: SnapshotPage,
+	sourceIsConceptBridge = false,
 ): Map<string, { score: number; reasons: string[] }> {
 	const scores = new Map<string, { score: number; reasons: string[] }>();
 	const add = (pathKey: string, delta: number, reason: string): void => {
@@ -251,14 +274,21 @@ export function computeRelatedScores(
 		}
 	};
 
+	// 若目标页自身是概念桥梁（空页或少量正文高引用页），显著提升直接引用它的入链权重，
+	// 确保真正引用该概念的笔记稳稳置顶，不被同标签的大量无关页面淹没。
 	const outSet = snapshot.outLinks.get(source.pathKey) ?? new Set<string>();
 	const inSet = snapshot.inLinks.get(source.pathKey) ?? new Set<string>();
 	for (const target of outSet) {
-		add(target, inSet.has(target) ? 120 : 45, inSet.has(target) ? '双向互链' : '出链');
+		const isMutual = inSet.has(target);
+		add(
+			target,
+			isMutual ? (sourceIsConceptBridge ? 180 : 120) : 45,
+			isMutual ? '双向互链' : '出链',
+		);
 	}
 	for (const src of inSet) {
 		if (!outSet.has(src)) {
-			add(src, 45, '入链');
+			add(src, sourceIsConceptBridge ? 160 : 45, '入链');
 		}
 	}
 
@@ -266,7 +296,7 @@ export function computeRelatedScores(
 		add(target, 90, '跨页块引用');
 	}
 	for (const src of snapshot.pageRefIn.get(source.pathKey) ?? []) {
-		add(src, 90, '被跨页块引用');
+		add(src, sourceIsConceptBridge ? 140 : 90, '被跨页块引用');
 	}
 
 	for (const [sibKey, info] of computeMocSiblingScores(mocIndex, source.pathKey).entries()) {
@@ -299,18 +329,18 @@ export function computeRelatedScores(
 		}
 	}
 
-	const sourceConcepts = snapshot.pageGhostConcepts.get(source.pathKey);
-	if (sourceConcepts && sourceConcepts.size > 0) {
-		for (const conceptKey of sourceConcepts) {
-			const owners = snapshot.ghostConceptInLinks.get(conceptKey);
-			if (!owners || owners.size <= 1) {
+	const sourceBridges = snapshot.pageConceptBridges.get(source.pathKey);
+	if (sourceBridges && sourceBridges.size > 0) {
+		for (const bridgeKey of sourceBridges) {
+			const bridge = snapshot.conceptBridges.get(bridgeKey);
+			const owners = snapshot.conceptBridgeInLinks.get(bridgeKey);
+			if (!bridge || !isActiveConceptBridge(bridge, mocIndex) || !owners || owners.size <= 1) {
 				continue;
 			}
-			const label = snapshot.ghostConcepts.get(conceptKey) ?? conceptKey;
 			const rarity = Math.max(4, Math.round(32 / Math.log2(owners.size + 1)));
 			for (const ownerKey of owners) {
 				if (ownerKey !== source.pathKey) {
-					add(ownerKey, rarity, `共享概念桥: [[${label}]]`);
+					add(ownerKey, rarity, `共享概念桥: [[${bridge.display}]]`);
 				}
 			}
 		}

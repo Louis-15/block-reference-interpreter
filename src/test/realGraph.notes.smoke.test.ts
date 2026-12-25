@@ -99,5 +99,15 @@ describe.skipIf(!graphExists)('真实笔记库跨笔记检索冒烟测试（只�
 		const conceptRes = findNotes(snapshot, { relatedTo: conceptName, limit: 10 });
 		expect(conceptRes.mode).toBe('concept-backlinks');
 		expect(conceptRes.hits.length).toBeGreaterThan(0);
+
+		// 动态挑选一个被引用最多的「已建页概念桥梁（空页或短页）」验证 related 模式置顶引用。
+		const topExistingBridge = [...snapshot.conceptBridges.values()]
+			.filter((b) => b.pathKey && b.status !== 'missing')
+			.sort((a, b) => b.refCount - a.refCount)[0];
+		expect(topExistingBridge).toBeDefined();
+		const existingRes = findNotes(snapshot, { relatedTo: topExistingBridge!.display, limit: 10 });
+		expect(existingRes.mode).toBe('related');
+		expect(existingRes.conceptBridge?.status).toBe(topExistingBridge!.status);
+		expect(existingRes.hits.length).toBeGreaterThan(0);
 	}, 60000);
 });

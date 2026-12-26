@@ -6,6 +6,28 @@
 
 ---
 
+## [0.6.0] - 2026-12-27
+
+**新增跨笔记检索、标签树与目录树工具**：新增 `#tagList` 与 `#noteFind` 两个只读 AI 工具，支持全库标签与目录地图、多父标签树展开、白名单目录树递归穿透、6 信号关联发现与三类「概念桥梁」反链检索。
+
+### 新增
+
+- **标签与目录地图工具（`#tagList`）**：一次调用输出纯 Logseq 大纲格式的标签树（含有效覆盖率统计，排除空占位页与 Tine 系统页）与已登记目录页清单；开启 `includeIssues: true` 时自动体检 `outline-assistant/tag-tree.md` 与 `moc-tree.md`（未登记标签、缺父、悬空、环、大小写差异、疑似误用分隔符、缺失目录页），并实时感知编辑器未保存改动。
+- **跨笔记检索主力工具（`#noteFind`）**：
+  - **目录树检索（`inMoc`）**：严格按 `<graphRoot>/outline-assistant/moc-tree.md` 白名单与 `index::` 总入口递归穿透，支持目录骨架模式与 5 档分层打分（标题 > 行内备注 > 直接父小节 > 祖先目录 > 正文），防大类词同分刷屏。
+  - **标签树检索（`tags`）**：严格查询页面前言区 `tags::`（兼容全角 `，` 与半角 `,`），支持交集/并集（`tagMode`）及按多父 `tag-tree.md` 展开子标签（`includeChildren`），同名主题页置顶。
+  - **6 信号关联发现（`relatedTo`）**：综合双向互链、跨页 `((uuid))` 块引用、同节兄弟、单向链、共享标签与共享概念桥梁排序；`relatedTo + inMoc` 直接交集不足 3 条时自动附带精简目录骨架。
+  - **三类「概念桥梁」支持**：统一纳管未建页 `[[概念]]`、纯空/仅 `tags::` 占位页、以及有效正文 ≤150 字且被 ≥3 篇引用的短页（排除已登记目录页），参与共享概念桥加权与直接引用置顶反查。
+  - **关键词检索防霸榜与防漏**：同区共现优先（不按词频累加），多词 AND 0 命中时自动附带部分词兜底候选；严格多图谱隔离与按总分合并重排。
+- **默认排除配置目录**：默认 `tineBlockRef.exclude` 与检索过滤层双重排除 `outline-assistant/**`，避免配置文件污染笔记索引。
+
+### 文档与模板
+
+- 升级 `templates/github/instructions/block-reference.instructions.md`：补全 `#tagList` 与 `#noteFind` 的「跨笔记检索 3 步漏斗」、`pages/` 平铺目录页说明、`query` 严格 AND 提醒以及防过度复核收口规则（升级后建议同步覆盖笔记库内 `.github/instructions/block-reference.instructions.md`）。
+- 同步更新 `README.md` 与 `AGENTS.md` 中的 10 个 AI 工具清单、配置目录说明、跨宿主（Antigravity/MCP）复用清单与移植陷阱，并微调 `#blockFind` 描述文案以引导与 `#noteFind` 分流。
+
+---
+
 ## [0.5.8] - 2026-12-23
 
 **支持多图谱同时加载**：同一个 VS Code 工作区可同时打开并索引多个 Tine / Logseq 笔记图谱，且严格保持跨图谱隔离。

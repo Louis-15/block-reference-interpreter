@@ -230,6 +230,38 @@ Returns a numbered, single-line-per-hit outline in file order. Levels 1–6 all 
 
 It generates a UUID and an `id::` patch for every target that lacks one, resolves the destination indentation from real child blocks in that file (tabs stay tabs), writes the leading space for you, and returns every patch plus the exact reference lines. You apply them with your editing tool and run `#blockCheck` once. `position: "sibling"` appends the references next to the destination block instead of inside it.
 
+### Cross-note discovery (3-step funnel & `outline-assistant/`)
+
+To discover notes across a large vault without grepping or dumping whole files, use the 3-step funnel:
+
+```text
+① Discover notes / view vault map (1 call)
+   - #tagList { includeIssues?: true }               → tag outline + registered MOC outline (+ optional health check)
+   - #noteFind { inMoc: "Index", query: "..." }      → whitelisted MOC hierarchy (skeleton mode or 5-tier ranked search)
+   - #noteFind { tags: ["A", "B"], includeChildren: true } → front-matter tags:: filter (with multi-parent tag-tree expansion)
+   - #noteFind { relatedTo: "Note or Concept" }      → 6-signal similarity (mutual links, block refs, MOC siblings, tags, concept bridges)
+② Inspect the target note's outline (1 call)
+   - #blockFind { filePath, outline: true }
+③ Read only the matching section with expanded references (1 call)
+   - #blockRef { filePath, startLine, endLine }
+```
+
+**Optional configuration directory `<graphRoot>/outline-assistant/`** (plain Logseq `- ` outlines, read-only, excluded from normal note indexing by default, degrades gracefully if omitted):
+
+- `tag-tree.md`: controlled tag hierarchy (supports multi-parent DAG and arbitrary nesting depth; `#tag` and `[[tag]]` are normalized automatically; full-width `，` and half-width `,` tag separators are both supported).
+- `moc-tree.md`: manual whitelist of Map-of-Content (MOC) index pages; declare the graph root index on line 1 with `index:: <Page Title>`:
+
+```markdown
+index:: Index
+
+- Index
+  - Plot
+  - Characters
+    - Character Tags
+```
+
+> **Tip**: `query` splits space-separated terms with **strict AND** (not OR) — use 1–2 concise keywords instead of chaining synonyms. When `relatedTo` points to a concept bridge (uncreated `[[Concept]]`, empty/tags-only placeholder page, or short note ≤150 body chars with ≥3 inbound references, excluding registered MOCs), direct references are prioritized at the top.
+
 ### 4.2 Inline rendering
 
 `((uuid))` is replaced by the target block's first line. Child blocks are not shown inline — hover for those. Missing targets render as `⚠ Block not found`; duplicate UUIDs render as `Title (N duplicates)`.
@@ -798,6 +830,42 @@ code --list-extensions --show-versions | Select-String block-reference
 它会：给每个没有 `id::` 的目标生成 UUID 与插入补丁；按目标文件里**真实的子块缩进**决定引用行的缩进（Tab 保持 Tab）；在引用前自动补空格；一次性返回全部补丁与最终会写入的引用行。
 
 你只需用编辑工具原样应用，再跑一次 `#blockCheck`。`position: "sibling"` 可把引用写成落点块的同级块而不是子块。
+
+### 跨笔记检索（3 步漏斗）与 `outline-assistant/` 配置目录
+
+在几百上千篇笔记的图谱里跨笔记找资料时，推荐走「**发现笔记 → 看目录 → 按行精读**」3 步漏斗，避免终端全库 grep 或盲读长文：
+
+```text
+① 发现相关笔记 / 看全库地图（1 次调用）
+   - #tagList { includeIssues?: true }                      → 标签大纲 + 已登记目录页清单（可选体检配置树）
+   - #noteFind { inMoc: "索引", query: "..." }               → 白名单目录树骨架或 5 档分层穿透检索
+   - #noteFind { tags: ["爱情线", "构思"], includeChildren: true } → 按前言区 tags:: 筛选（支持多父标签树展开后代）
+   - #noteFind { relatedTo: "傲娇", inMoc?: "谍战" }          → 6 信号关联排序（互链 / 跨页块引用 / 同节兄弟 / 共享标签 / 共享概念桥）
+② 查看目标笔记目录（1 次调用）
+   - #blockFind { filePath, outline: true }
+③ 按行精读并自动展开块引用（1 次调用）
+   - #blockRef { filePath, startLine, endLine }
+```
+
+**可选配置目录 `<graphRoot>/outline-assistant/`**（纯 Logseq `- ` 缩进大纲，插件只读、默认排除在普通笔记索引外，缺失时静默降级不报错）：
+
+- `tag-tree.md`：受控标签词表（支持多父 DAG 与任意深度；`#标签` 与 `[[标签]]` 自动归一化；页面前言区 `tags::` 同时兼容全角 `，` 与半角 `,` 分隔）。
+- `moc-tree.md`：固定目录页（MOC）白名单；第 1 行可用 `index:: <总入口页名>` 声明当前图谱总入口：
+
+```markdown
+index:: 索引
+
+- 索引
+  - 事业线
+  - 爱情线
+  - 人物
+    - 人设标签
+```
+
+> **使用提示**：
+> - `tags`（前言区标签）与 `inMoc`（白名单目录树）边界严格分离，同时传入时取交集；
+> - `query` 的空格分隔是**严格 AND**（不是 OR），查中文请拆 1–2 个高信噪比短词，不要把多个同义词拼在一次查询里；
+> - **概念桥梁**统一涵盖未建页 `[[概念]]`（≥1 篇引用）、纯空/仅 `tags::` 占位页（≥1 篇引用）以及有效正文 ≤150 字且被 ≥3 篇引用的短页（排除已登记目录页）；传给 `relatedTo` 时，未建页走反链直查，已建页置顶直接引用。
 
 ## 4.2 行内渲染
 

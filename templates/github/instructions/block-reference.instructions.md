@@ -1,6 +1,6 @@
 ---
 name: '块引用：读取与生成'
-description: '读或写 Tine/Logseq 笔记时使用。读笔记的顺序：先用 #blockFind(outline:true) 看目录定位，再用 #blockRef(filePath+行范围) 精读；#blockNote 只在确需全貌时用。遇到 ((uuid)) 用 #blockRef 展开。写：新建块用 #blockNewId 生成 id::，给已有块补 ID 用 #blockFind + #blockMakeRef，写完用 #blockCheck 校验。包含大纲格式规则（块内软换行 vs 子块）。'
+description: '读、找或写 Tine/Logseq 笔记时使用。跨笔记找资料：先用 #tagList 看标签与目录地图、#noteFind 按目录树/标签/关联/关键词/概念桥梁找笔记；单篇精读：先用 #blockFind(outline:true) 看目录定位，再用 #blockRef(filePath+行范围) 精读；#blockNote 只在确需全貌时用。遇到 ((uuid)) 用 #blockRef 展开。写：新建块用 #blockNewId 生成 id::，引用已有块优先用 #blockLink，写完用 #blockCheck 校验。包含大纲格式规则（块内软换行 vs 子块）。'
 applyTo: '**'
 ---
 
@@ -25,6 +25,8 @@ applyTo: '**'
 
 | 工具 | `#` 引用名 | 何时用 |
 |---|---|---|
+| 看全库标签与目录地图 | `#tagList` | **跨笔记探索第一步**：看标签大纲、总入口与目录页清单；`includeIssues: true` 体检配置树 |
+| **跨笔记找相关笔记** | `#noteFind` | **跨笔记检索主力**：按目录树（`inMoc`）、标签（`tags`）、关联/概念桥梁（`relatedTo`）或关键词（`query`）找笔记 |
 | 按 UUID 读块 | `#blockRef`（`blockIds`） | 已知 UUID，要看它指向的块 + 全部子块 |
 | **按行读一节** | `#blockRef`（`filePath` + 行范围） | **看目录后精读**，只取需要的那几行 |
 | 查笔记目录 | `#blockFind`（`outline: true`） | **读长笔记的第一步**：看结构与各节引用数 |
@@ -32,7 +34,7 @@ applyTo: '**'
 | 读整篇笔记 | `#blockNote`（`mode: "expand"`） | 确实需要全貌时才用（体积大、易截断） |
 | 查反向链接 | `#blockBacklinks` | 想知道谁引用了这个块 |
 | 生成新 ID | `#blockNewId` | 新建块且这个块需要被别处引用 |
-| 查找块 | `#blockFind`（`query`） | 按标题/内容找已有块，拿 UUID 或行号 |
+| 查找块 | `#blockFind`（`query`） | 按标题/内容找**具体块**，拿 UUID 或行号（跨笔记找相关文章请先用 `#noteFind`） |
 | 一次链接多个块 | `#blockLink` | **引用已有块的默认选择**，一次调用算完补 ID + 写引用 |
 | 准备引用补丁 | `#blockMakeRef` | 只需引用单个块、且只想补 ID 时 |
 | 校验 | `#blockCheck` | 写完 `id::` 或 `((uuid))` 后检查 |
@@ -120,7 +122,8 @@ Format: `startLine–endLine  # level title  N references`. Pass the range to `#
 
 ## 三、笔记结构说明
 
-- `pages/` 与 `journals/` 下是真实笔记，参与索引。
+- `pages/` 与 `journals/` 下是真实笔记，参与索引。所有页面都**平铺在 `pages/` 下，没有按主题分层的物理子文件夹**；用户说的「某某目录 / 目录体系 / 板块」指的都是 **Tine 目录页（MOC 页面）**，直接调 `#tagList` / `#noteFind(inMoc)`，不要先搜 `pages/<主题>/**` 文件夹。
+- `outline-assistant/` 存放只读配置大纲（`tag-tree.md` 标签树、`moc-tree.md` 目录页白名单与 `index::` 总入口），由 `#tagList` / `#noteFind` 读取，不作为普通笔记检索。
 - `logseq/` 是 Tine 的元数据与回收站（`.recycle`、`.tine-trash`、`bak`），**不是笔记内容**，不要当作资料引用。
 - 块 ID 写在 `id:: <uuid>` 行里；块引用写作 `((<uuid>))`；嵌入引用写作 `{{embed ((<uuid>))}}`。
 - `collapsed::` 只是 UI 折叠状态，`id::` 是块标识，两者都不携带语义。
@@ -259,16 +262,18 @@ Format: `startLine–endLine  # level title  N references`. Pass the range to `#
 **必须避免**
 
 1. **不要用终端读文件。** 想看内容用编辑器自带的读取工具；`#blockFind` / `#blockLink` 已经给出文件、行号、UUID。
-2. **不要用终端 grep 或 powershell 扫笔记找结构。** 找标题用 `#blockFind` + `headingsOnly` + `headingLevel`，一次调用。
-3. **`#blockLink` / `#blockMakeRef` 之后不要用 `#blockRef` 回读验证。** `#blockCheck` 一次就能确认 ID 是否生效。
-4. **整篇写完只跑一次 `#blockCheck`。** 不要在每次编辑后都跑。
-5. **不要先展示补丁再等确认。** 直接应用，用户可以点「不接受」撤销。
-6. **不要为了「保险」重复读回文件比对内容。** 只有在工具报错、或补丁匹配失败时才展开诊断。
+2. **不要用终端 grep、powershell 或 VS Code 内置全文正则 / 通配符搜索去扫笔记或二次核验。** 跨笔记找资料用 `#tagList` / `#noteFind`；找单篇内标题用 `#blockFind` + `outline: true`（或 `headingsOnly` + `headingLevel`），一次调用。
+3. **只问「有哪些相关笔记」时直接按 `#noteFind` 返回的清单与路径分类作答**，不要为了“核实”而逐篇再调 `#blockFind(outline)` 或读正文，也不要用原生搜索复查全库（1–2 轮调用即可收口）。
+4. **`#blockLink` / `#blockMakeRef` 之后不要用 `#blockRef` 回读验证。** `#blockCheck` 一次就能确认 ID 是否生效。
+5. **整篇写完只跑一次 `#blockCheck`。** 不要在每次编辑后都跑。
+6. **不要先展示补丁再等确认。** 直接应用，用户可以点「不接受」撤销。
+7. **不要为了「保险」重复读回文件比对内容。** 只有在工具报错、或补丁匹配失败时才展开诊断。
 
 **标准调用链**
 
 | 任务 | 调用链 |
 |---|---|
+| **跨笔记找资料并精读（3 步漏斗）** | `#tagList` / `#noteFind` → `#blockFind`(outline) → `#blockRef`(filePath + 行范围) |
 | **读懂一篇长笔记的某一节** | `#blockFind`(outline) → `#blockRef`(filePath + 行范围) |
 | 把 1~N 个已有块引用到另一篇笔记 | `#blockFind` → `#blockLink` → 应用补丁 → `#blockCheck` |
 | 只查某个块被谁引用 | `#blockBacklinks` |
@@ -302,6 +307,7 @@ Format: `startLine–endLine  # level title  N references`. Pass the range to `#
    - #blockRef { filePath, startLine, endLine }
 ```
 
-- **中文多词查询请用空格拆分短词**（如 `"情绪 反差"` 而非 `"情绪反差"`），默认 AND 且同区共现优先；0 命中时工具会自动列出部分词兜底候选。
+- **中文多词查询请用空格拆分短词**（如 `"情绪 反差"` 而非 `"情绪反差"`），默认是**严格 AND（同时包含），不是 OR**；**切勿把多个同义词拼进同一个 `query`**（例如 `"审问 拷问 刑讯 逼供"` 会要求单篇同时包含全部词导致 0 命中）。0 命中时工具会自动列出部分词兜底候选。
+- **收口原则**：`#tagList` / `#noteFind` 命中核心结果后直接回答或进入第②③步精读，不要为“怕漏”反复换同义词穷举，更不要切回原生全文搜索或文件通配符搜索把全库重扫一遍。当大类检索（如 `tags` 含子类）返回几十/上百篇且用户只问「有哪些方向 / 概况」时，直接结合 `#tagList` 子标签或 `inMoc` 骨架分组汇总，**不要逐篇展开正文**；也不要为了确认概念桥梁词义去批量对空页/短页概念桥梁调 `#blockNote`。
 - `tags` 严格只查页面前言区 `tags::`，`inMoc` 严格只查 `outline-assistant/moc-tree.md` 登记过的白名单目录页，两者边界分离；同传时取交集。
 - 未建页的 `[[概念]]`、仅含 `tags::` 的空占位页，以及正文 ≤150 字且被 ≥3 篇笔记引用的短页（不含已登记目录页）均视为**概念桥梁**，参与 `共享概念桥` 加权；传给 `#noteFind` 的 `relatedTo` 时，未建页走反链直查，已建页置顶直接引用。

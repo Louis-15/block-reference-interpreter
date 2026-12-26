@@ -40,7 +40,7 @@ AI 自由路径（`#blockMakeRef`、`#blockLink`）**只返回补丁文本**，�
 两层，由一条约定隔开：**`src/core/` 中任何文件都不 import `vscode`**。
 
 - `src/core/` 纯解析与渲染：块树、引用扫描、索引、**笔记目录**、**按行切片**、
-  反链报告、HTML 生成、图谱探测、**文件枚举**、**变更队列**、**多图谱路径与路由**。
+  反链报告、HTML 生成、图谱探测、**文件枚举**、**变更队列**、**多图谱路径与路由**、**跨笔记标签/目录树/概念桥梁检索与渲染**。
 - `src/vscode/` 适配层：工具、命令、悬停、行内渲染、反链徽章与面板、
   配置读取、文件系统适配、编辑器防抖、变更重放、图谱根探测、**多图谱注册表**。
 
@@ -71,6 +71,22 @@ VS Code 宿主。往 core 里塞 `vscode` 依赖会一次性摧毁这个能力�
 - `graphRootResolver.ts` 将显式配置（`graphRoots` + `graphRoot`）与 `workspaceFolders` 自动探测结果**合并去重**（不是显式覆盖自动探测），防止老用户在全局设置里留过 `graphRoot` 后新打开的工作区图谱被静默屏蔽；
 - 同名图谱文件夹通过 `buildGraphDisplayNameMap` 自动附带父目录消歧（全路径仍同名时再附盘符前缀）；
 - `selectGraphRoot()` 在有工作区时优先写入 `ConfigurationTarget.Workspace`，避免污染其他工作区。
+
+**跨笔记检索（0.6.0）向 Antigravity（MCP 版）移植与复用清单：**
+
+`src/core/` 新增的 12 个模块全部零 `vscode` 依赖，可直接整套搬运到 MCP 版：
+
+| 分层 | 纯 core 文件 | 职责 |
+|---|---|---|
+| 标签与大纲解析 | `pageTags.ts` / `outlineListTree.ts` / `tagLint.ts` | 前言区 `tags::` 解析（全/半角逗号）、纯 `- ` 大纲与 `index::` 解析、双配置文件体检 |
+| 图谱信号与概念桥 | `noteSignals.ts` / `noteLinks.ts` | 单文件 `WeakMap` 信号缓存（正文有效字数、出链、空占位/系统页判定）、三类概念桥梁汇总、`overrides` 合并去重 |
+| 目录树索引与打分 | `mocIndex.ts` / `mocScoring.ts` | 白名单 MOC 结构化索引、`onStack` 防环递归（正文边 ∪ 树缩进子项边）、5 档分层打分与骨架生成 |
+| 检索编排与渲染 | `noteSearchTypes.ts` / `noteSearchScoring.ts` / `noteSearchMoc.ts` / `noteSearch.ts` / `noteSearchRender.ts` | 7 种参数组合、`relatedTo` 6 信号排序、同区共现防霸榜、0 命中部分词兜底、预算截断文本渲染 |
+
+MCP 宿主适配层只需补 3 件薄封装（对照 `vscode/assistantFiles.ts`、`vscode/tools/tagListTool.ts`、`vscode/tools/noteFindTool.ts`）：
+1. 按 `graphRoot` 按需读取 `<graphRoot>/outline-assistant/{tag-tree,moc-tree}.md`（缺失返回 `undefined`，静默降级）；
+2. 传入已按所属图谱过滤并排除 `outline-assistant/` 的未保存内容 `overrides`（MCP 无编辑器内存文档时传空 `Map` 即可）；
+3. 注入本地化函数 `t`（复用 `l10n/bundle.l10n.zh-cn.json` 对应键）并注册 `tagList` / `noteFind` 两个只读 MCP 工具（工具名按 MCP 约定，如 `blockTagList` / `blockNoteFind` 或 `tagList` / `noteFind`）。
 
 **回车 / 块内换行**也遵守这条边界：判断逻辑在 `src/core/blockSplit.ts`（纯函数），
 `src/vscode/enterBehavior.ts` 只负责接收命令、执行编辑。新增按键行为时先写 core
@@ -112,10 +128,10 @@ VS Code 宿主。往 core 里塞 `vscode` 依赖会一次性摧毁这个能力�
 
 改完必须让 `npm run typecheck` 与 `npm test` 全绿——两者都通过才算完成。
 
-**真实笔记库测试是这套测试里最有价值的部分。** `src/test/realGraph.smoke.test.ts`
+**真实笔记库测试是这套测试里最有价值的部分。** `src/test/realGraph.smoke.test.ts` 与 `src/test/realGraph.notes.smoke.test.ts`
 用 `TINE_GRAPH_ROOT` 环境变量指定图谱，缺省为上述用户笔记库路径；目录不存在时
-整个 describe 自动 skip，所以 CI 上这项不跑而其余照常。涉及解析、缩进、反链或
-渲染的改动，在本地跑一遍真实库测试能抓出自造样例永远遇不到的边界。
+整个 describe 自动 skip，所以 CI 上这两项不跑而其余照常。涉及解析、缩进、反链、
+渲染或跨笔记检索的改动，在本地跑一遍真实库测试能抓出自造样例永远遇不到的边界。
 
 新增行为时补几条聚焦用例，放进对应的既有 `*.test.ts`。这些测试断言的是
 「真实笔记库上仍然可读且层级正确」，不是实现细节。
@@ -334,6 +350,13 @@ watcher 或编辑器防抖直接 `updateFile`，数据会先写进索引、随�
 一次算好塞进 `BacklinkGroup.pageName`，四个渲染层直接读——不要在渲染层各自推导，
 否则「面板显示标题、悬停显示文件名」会重新出现。
 
+**跨笔记检索（`#tagList` / `#noteFind`）四条核心边界，移植到 Antigravity 时原样保留：**
+
+- **`overrides` 严防串库、配置污染与大小写重复**：传入 `buildGraphLinkSnapshot` 前必须按所属图谱 `isIndexedFile` 过滤，并**硬编码排除**相对路径以 `outline-assistant/` 开头的文件（防用户覆写 `exclude` 后配置大纲混入检索）；合并 `index` 与 `overrides` 时必须按 `normalizeGraphKey` 去重，避免 Windows 盘符大小写差异导致同页出现两次。
+- **MOC 白名单必须人工维护且不能漏登中转目录页**：绝不按出链数自动判目录页（真实库高出链前 20 多为普通人设页）；反之，若某中转目录页（如 `情报特务机构职能`）漏登在 `moc-tree.md`，`inMoc` 递归遇普通页即停，会导致下级子页搜不到并诱发 AI 怀疑漏查而退化成暴力正则搜索。
+- **概念桥梁三类统一定义**：涵盖①未建页 `[[概念]]`（≥1 篇引用）、②纯空/仅 `tags::` 占位页（`bodyCharCount === 0` 且 ≥1 篇引用）、③有效正文 ≤150 字且 ≥3 篇引用的短页，**统一排除已登记 MOC 目录页**；`relatedTo` 点名已建页概念桥梁时置顶直接引用，避免被几十篇共享同一标签的无关页淹没。
+- **`tags` 与 `inMoc` 严格分离、`query` 多词是严格 AND**：`tags` 只查前言区 `tags::`、`inMoc` 只查白名单目录树，绝不自动合并；`query` 空格拆分是严格 AND（不是 OR），需在工具描述与指令模板里明确禁止把多个同义词拼进同一 `query`。
+
 ## 体量
 
 `src/vscode/indexService.ts` 曾达 734 行（超过 600 行红线），先后按职责拆分并瘦身为单图谱索引器，当前 **314 行**：
@@ -376,6 +399,7 @@ README 的升级说明，否则用户会以为「装了新版本但 AI 不会用
 
 模板内容有三条硬性要求，改动时不能丢：
 
-1. frontmatter 的 `description` 必须同时覆盖「读」和「写」，否则 AI 写笔记时匹配不到该指令；
+1. frontmatter 的 `description` 必须同时覆盖「跨笔记找资料」「读」和「写」（提及 `#tagList`、`#noteFind`、`#blockFind`、`#blockRef`、`#blockLink` 等），否则 AI 在跨笔记或写笔记场景下匹配不到该指令；
 2. 必须写明 `((` / `{{embed` 前面要有空格，且要给出正误对照；
-3. 必须写明「最短路径」：禁止用终端读文件、禁止反复回读验证、整篇只跑一次 `#blockCheck`。
+3. 必须写明「最短路径」：禁止用终端或内置全文正则/通配符搜索扫库二次核验、禁止反复回读验证、整篇只跑一次 `#blockCheck`；
+4. 必须写明「跨笔记 3 步漏斗」要点：`pages/` 平铺无物理子文件夹（“目录”指 MOC 目录页）、`query` 空格拆词是严格 AND 而非 OR、大类概览或“有哪些相关笔记”清单类问题拿到 `#noteFind` 结果后直接收口。

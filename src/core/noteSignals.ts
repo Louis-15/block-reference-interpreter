@@ -60,13 +60,26 @@ export interface FileNoteSignals {
 /** 单文件 `WeakMap` 缓存：文件更新生成新 `ParsedFile` 时自动失效回收。 */
 const signalCache = new WeakMap<ParsedFile, FileNoteSignals>();
 
-/** 判断路径是否落在 `<graphRoot>/outline-assistant/` 下（大小写无关硬编码排除）。 */
-export function isAssistantConfigPath(filePath: string, graphRoot?: string): boolean {
+/**
+ * 判断路径是否落在 `<graphRoot>/outline-assistant/` 下（大小写无关硬编码排除）。
+ *
+ * 显式接受可选 `platform`（默认 `process.platform`），与 `multiGraph.ts` 保持一致，
+ * 使跨平台单测可在 Linux CI 上精确验证 Windows 盘符大小写与反斜杠路径。
+ */
+export function isAssistantConfigPath(
+	filePath: string,
+	graphRoot?: string,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
 	if (graphRoot) {
-		if (!isPathWithinRoot(filePath, graphRoot)) {
+		if (!isPathWithinRoot(filePath, graphRoot, platform)) {
 			return false;
 		}
-		const rel = path.relative(graphRoot, filePath).replace(/\\/g, '/').toLowerCase();
+		const pathApi = platform === 'win32' ? path.win32 : path.posix;
+		const rel = pathApi.relative(
+			platform === 'win32' ? graphRoot.toLowerCase() : graphRoot,
+			platform === 'win32' ? filePath.toLowerCase() : filePath,
+		).replace(/\\/g, '/').toLowerCase();
 		return rel === ASSISTANT_DIR_NAME || rel.startsWith(`${ASSISTANT_DIR_NAME}/`);
 	}
 	const normalized = filePath.replace(/\\/g, '/').toLowerCase();

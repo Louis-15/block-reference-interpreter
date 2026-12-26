@@ -1,3 +1,5 @@
+import * as path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { parseMarkdown } from '../core/blockParser';
@@ -48,30 +50,45 @@ describe('noteLinks 信号提取、概念桥梁与快照组装', () => {
 		const sysParsed = parseMarkdown('d:/vault/pages/Favorites.md', 'tine/favorites:: true\n- [[傲娇]]\n');
 		expect(getFileNoteSignals(sysParsed).isSystemPage).toBe(true);
 
-		expect(isAssistantConfigPath('D:/vault/outline-assistant/tag-tree.md', 'd:/vault')).toBe(true);
-		expect(isAssistantConfigPath('d:/vault/OUTLINE-ASSISTANT/moc-tree.md', 'd:/vault')).toBe(true);
-		expect(isAssistantConfigPath('d:/vault/pages/normal.md', 'd:/vault')).toBe(false);
+		// 分别显式按 win32 与 linux 语义校验配置目录硬排除（兼容 Windows 盘符大小写与 POSIX 路径）。
+		expect(isAssistantConfigPath('D:/vault/outline-assistant/tag-tree.md', 'd:/vault', 'win32')).toBe(true);
+		expect(isAssistantConfigPath('d:/vault/OUTLINE-ASSISTANT/moc-tree.md', 'd:/vault', 'win32')).toBe(true);
+		expect(isAssistantConfigPath('d:/vault/pages/normal.md', 'd:/vault', 'win32')).toBe(false);
+		expect(isAssistantConfigPath('/vault/outline-assistant/tag-tree.md', '/vault', 'linux')).toBe(true);
+		expect(isAssistantConfigPath('/vault/OUTLINE-ASSISTANT/moc-tree.md', '/vault', 'linux')).toBe(true);
+		expect(isAssistantConfigPath('/vault/pages/normal.md', '/vault', 'linux')).toBe(false);
 	});
 
-	it('支持 ___ 与 / 双向解析、概念桥梁反链映射、overrides 图谱过滤与大小写去重', async () => {
+	it('支持 ___ 与 / 双向解析、概念桥梁反链映射、overrides 图谱过滤与路径去重', async () => {
+		const isWin = process.platform === 'win32';
+		const vaultRoot = isWin ? 'd:\\vault' : '/vault';
+		const otherRoot = isWin ? 'd:\\other' : '/other';
+		const ruleFile = path.join(vaultRoot, 'pages', '社会规则___制度.md');
+		const noteA = path.join(vaultRoot, 'pages', 'A.md');
+		// Windows 下额外用大写盘符测试大小写去重；POSIX 下用同一规范路径测试未保存覆盖去重。
+		const noteAOverride = isWin ? 'D:\\vault\\pages\\A.md' : noteA;
+		const configFile = path.join(vaultRoot, 'outline-assistant', 'tag-tree.md');
+		const otherFile = path.join(otherRoot, 'pages', 'X.md');
+
 		const index = new GraphIndex();
 		const files = new Map<string, string>([
-			['d:\\vault\\pages\\社会规则___制度.md', 'title:: 社会规则/制度\n- 引用 [[挑逗、撩拨]]\n'],
-			['d:\\vault\\pages\\A.md', '- 引用 [[社会规则/制度]] 与 [[挑逗、撩拨]]\n'],
-			['d:\\vault\\outline-assistant\\tag-tree.md', '- 误混入\n'],
+			[ruleFile, 'title:: 社会规则/制度\n- 引用 [[挑逗、撩拨]]\n'],
+			[noteA, '- 引用 [[社会规则/制度]] 与 [[挑逗、撩拨]]\n'],
+			[configFile, '- 误混入\n'],
 		]);
 		await index.rebuild([...files.keys()], async (fp) => files.get(fp) ?? '');
 
 		const overrides = new Map([
-			['D:\\vault\\pages\\A.md', parseMarkdown('D:\\vault\\pages\\A.md', '- 未保存 [[挑逗、撩拨]]\n')],
-			['D:\\other\\pages\\X.md', parseMarkdown('D:\\other\\pages\\X.md', '- 串库\n')],
+			[noteAOverride, parseMarkdown(noteAOverride, '- 未保存 [[挑逗、撩拨]]\n')],
+			[otherFile, parseMarkdown(otherFile, '- 串库\n')],
 		]);
 
+		const rootPrefix = (isWin ? vaultRoot.toLowerCase() : vaultRoot) + path.sep;
 		const snap = buildGraphLinkSnapshot(
-			'd:\\vault',
+			vaultRoot,
 			index,
 			overrides,
-			(fp) => fp.toLowerCase().startsWith('d:\\vault\\'),
+			(fp) => (isWin ? fp.toLowerCase() : fp).startsWith(rootPrefix),
 		);
 
 		expect(snap.pagesByKey.size).toBe(2);

@@ -84,4 +84,15 @@ describe('noteSearchRender 渲染与预算截断', () => {
 		expect(relText).toContain('直接引用它的笔记已置顶');
 		expect(relText).toContain('短页 · 5 字');
 	});
+
+	it('单传 inMoc 骨架模式显式提示 maxMocDepth 不会展开篇目列表', () => {
+		const text = renderNoteFind({
+			mode: 'skeleton',
+			mocName: '开车',
+			hits: [],
+			skeleton: [{ title: '1 间接开车', validNoteCount: 8, conceptCount: 3, subMocs: [] }],
+		});
+		expect(text).toContain('只返回骨架计数');
+		expect(text).toContain('maxMocDepth');
+	});
 });

@@ -281,6 +281,12 @@ export function renderNoteFind(result: NoteFindResult, options: RenderBudgetOpti
 		lines.push(t('MOC skeleton for "{0}":', result.mocName ?? ''));
 		lines.push('');
 		lines.push(...renderSkeletonLines(result.skeleton ?? []));
+		lines.push('');
+		lines.push(
+			t(
+				'Note: passing only `inMoc` returns skeleton counts (`maxMocDepth` only controls directory recursion, not a full note list). To list notes inside, add `query`/`tags`, use `relatedTo`, or read the MOC page directly.',
+			),
+		);
 		return finalizeWithinBudget(lines, maxChars);
 	}
 

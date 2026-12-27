@@ -457,5 +457,6 @@
   "({0} more note(s) matched only via ancestor MOC name; add keywords to narrow down.)": "（另有 {0} 篇仅因祖先目录名继承命中，建议加词缩圈或查看目录骨架。）",
   "(output exceeded the {0} character limit; try lowering `limit` or adding filters)": "（输出超过 {0} 字符上限，已按完整条目收口；可调小 `limit` 或增加筛选条件）",
   "Unregistered tags: 0": "未登记标签：0",
-  "Missing pages in moc-tree.md: 0": "moc-tree.md 中不存在的目录页：0"
+  "Missing pages in moc-tree.md: 0": "moc-tree.md 中不存在的目录页：0",
+  "Note: passing only `inMoc` returns skeleton counts (`maxMocDepth` only controls directory recursion, not a full note list). To list notes inside, add `query`/`tags`, use `relatedTo`, or read the MOC page directly.": "提示：单传 `inMoc` 只返回骨架计数（`maxMocDepth` 仅控制目录递归深度，不会展开篇目列表）。要列目录内具体笔记请叠加 `query`/`tags`、用 `relatedTo`，或直接读该目录页。"
 }

@@ -20,6 +20,11 @@ describe('noteSearchRender 渲染与预算截断', () => {
 
 		expect(text).toContain('- 人物 (1)');
 		expect(text).toContain('- 索引 (1)');
+		// 根节点已包含 index:: 索引时，只渲染一次 [总入口]
+		expect(text.match(/- 索引 \(1\) \[总入口\]/g)?.length).toBe(1);
+		// 关键检查项为 0 时也应显式打印 0，避免调用方误判
+		expect(text).toContain('未登记标签：0');
+		expect(text).toContain('moc-tree.md 中不存在的目录页：0');
 		expect(text).not.toContain('├─');
 		expect(text).not.toContain('└─');
 	});

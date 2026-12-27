@@ -455,5 +455,7 @@
   "Did you mean tag(s): {0}?": "你是不是想查标签：{0}？",
   "Partial matches (consider splitting Chinese terms with spaces):": "仅命中部分词的候选（建议用空格拆短词）：",
   "({0} more note(s) matched only via ancestor MOC name; add keywords to narrow down.)": "（另有 {0} 篇仅因祖先目录名继承命中，建议加词缩圈或查看目录骨架。）",
-  "(output exceeded the {0} character limit; try lowering `limit` or adding filters)": "（输出超过 {0} 字符上限，已按完整条目收口；可调小 `limit` 或增加筛选条件）"
+  "(output exceeded the {0} character limit; try lowering `limit` or adding filters)": "（输出超过 {0} 字符上限，已按完整条目收口；可调小 `limit` 或增加筛选条件）",
+  "Unregistered tags: 0": "未登记标签：0",
+  "Missing pages in moc-tree.md: 0": "moc-tree.md 中不存在的目录页：0"
 }

@@ -117,11 +117,11 @@ export function renderTagList(
 		for (const info of result.mocCounts.values()) {
 			mocByNameKey.set(toTagKey(info.display), info);
 		}
-		if (result.mocTree.indexPage) {
-			const idxInfo = mocByNameKey.get(toTagKey(result.mocTree.indexPage));
-			lines.push(
-				`- ${result.mocTree.indexPage} (${idxInfo?.validCount ?? 0}) [${t('index')}]`,
-			);
+		// 若 moc-tree.md 的顶级节点已包含 index:: 页，则不再单独重复打印一行总入口。
+		const idxKey = result.mocTree.indexPage ? toTagKey(result.mocTree.indexPage) : undefined;
+		if (result.mocTree.indexPage && idxKey && !result.mocTree.roots.includes(idxKey)) {
+			const idxInfo = mocByNameKey.get(idxKey);
+			lines.push(`- ${result.mocTree.indexPage} (${idxInfo?.validCount ?? 0}) [${t('index')}]`);
 		}
 		const mocLines = renderOutlineListTree(result.mocTree, (display, key) => {
 			const info = mocByNameKey.get(key);
@@ -151,9 +151,12 @@ function appendAuditLines(lines: string[], result: TagListResult): void {
 	let hasIssue = false;
 
 	if (ta) {
+		// 对关键检查项显式输出 0 项状态，避免 AI 误以为工具未执行而额外扫盘。
 		if (ta.unregisteredTags.length > 0) {
 			hasIssue = true;
 			lines.push(`- ${t('Unregistered tags ({0}): {1}', ta.unregisteredTags.length, ta.unregisteredTags.map((x) => `${x.tag}(${x.count})`).join(', '))}`);
+		} else {
+			lines.push(`- ${t('Unregistered tags: 0')}`);
 		}
 		if (ta.danglingTreeTags.length > 0) {
 			hasIssue = true;
@@ -186,6 +189,8 @@ function appendAuditLines(lines: string[], result: TagListResult): void {
 		if (ma.missingMocPages.length > 0) {
 			hasIssue = true;
 			lines.push(`- ${t('Missing pages in moc-tree.md ({0}): {1}', ma.missingMocPages.length, ma.missingMocPages.join(', '))}`);
+		} else {
+			lines.push(`- ${t('Missing pages in moc-tree.md: 0')}`);
 		}
 		if (ma.treeCycles.length > 0) {
 			hasIssue = true;

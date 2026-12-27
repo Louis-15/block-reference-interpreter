@@ -84,6 +84,8 @@ Format: `startLine–endLine  # level title  N references`. Pass the range to `#
 
 `outline: true` 取代了旧的 `headingsOnly`：后者只列标题，没有行范围也没有引用数，无法据此精读。仅在明确只要某一层标题时仍可用 `headingsOnly` + `headingLevel`。
 
+> **长笔记防漏深层同名小节**：如果 `outline` 输出末尾提示 `Some deep headings were collapsed`，且你在按具体小节名找正文（例如同名的理论正文在三级标题、举例区在二级标题），请补传 `outlineDepth: 3` 或顺手调一次 `#blockFind`（`filePath` + `query: "小节名"`），避免只看到浅层举例区而漏掉深层正文。
+
 > **两个「层级」参数的语义相反，别混用**：
 > - `headingLevel`（配 `headingsOnly`）= **只要那一层**（精确匹配）；
 > - `outlineDepth`（配 `outline`）= **列到那一层**（上限匹配）。
